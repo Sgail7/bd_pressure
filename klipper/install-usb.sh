@@ -10,7 +10,7 @@ if command -v systemctl >/dev/null && systemctl is-active --quiet klipper; then
 fi
 backup="$HOME/bdp_usb_driver_backups/$(date +%Y%m%d_%H%M%S)_$$"
 mkdir -p "$backup"
-for name in bdpressure.py bdpressure_usb.py bdpressure_check.py bdp_guard.py; do
+for name in bdpressure.py bdpressure_usb.py bdpressure_check.py bdp_guard.py bdpressure_calibrate.py bdpressure_pa_math.py; do
     destination="$root/klippy/extras/$name"
     if [[ -e "$destination" || -L "$destination" ]]; then
         # Preserve original link and a dereferenced content copy, when available.

@@ -156,6 +156,7 @@ class BD_Pressure_Advance:
         self.reactor = self.printer.get_reactor()
         self.port = config.get("port")
         self.usb_protocol = config.getchoice('usb_protocol', {'legacy': False, '1': True}, 'legacy') if self.port == 'usb' else False
+        self.allow_legacy_pa = config.getboolean('legacy_pa', not self.usb_protocol)
         self.pa_sequence = None
         self.old_res=''
         # if config.get("resistance1", None) is None:
@@ -194,10 +195,13 @@ class BD_Pressure_Advance:
         self.PA_data = []    
         self.bd_name = config.get_name().split()[1]     
         self.gcode = self.printer.lookup_object('gcode')
-        self._invert_stepper_x, self.mcu_enable_pin_x = self.enable_pin_init(config,"stepper_x")
-        self._invert_stepper_x1, self.mcu_enable_pin_x1 = self.enable_pin_init(config,"stepper_x1")
-        self._invert_stepper_y, self.mcu_enable_pin_y = self.enable_pin_init(config,"stepper_y")
-        self._invert_stepper_y1, self.mcu_enable_pin_y1 = self.enable_pin_init(config,"stepper_y1")
+        # New PA controller isolates motion queues instead of registering a
+        # second owner of each enable pin (which also caused inversion issues).
+        if self.allow_legacy_pa:
+            self._invert_stepper_x, self.mcu_enable_pin_x = self.enable_pin_init(config,"stepper_x")
+            self._invert_stepper_x1, self.mcu_enable_pin_x1 = self.enable_pin_init(config,"stepper_x1")
+            self._invert_stepper_y, self.mcu_enable_pin_y = self.enable_pin_init(config,"stepper_y")
+            self._invert_stepper_y1, self.mcu_enable_pin_y1 = self.enable_pin_init(config,"stepper_y1")
         self.last_state = 0
         self.gcode.register_mux_command("SET_BDPRESSURE", "NAME", self.bd_name,
                                    self.cmd_SET_BDPRESSURE,
@@ -229,6 +233,8 @@ class BD_Pressure_Advance:
         self.toolhead = self.printer.lookup_object('toolhead')
 
     def handle_homing_move_begin(self, hmove):
+        if self.last_state and not self.allow_legacy_pa:
+            raise self.printer.command_error('Cannot home during PA calibration')
         self.set_probe_mode()
        # if self.mcu_probe in hmove.get_mcu_endstops():
         #    self.mcu_probe.probe_prepare(hmove)        
@@ -237,6 +243,8 @@ class BD_Pressure_Advance:
     def cmd_SET_BDPRESSURE(self, gcmd):
         # Read requested value
         cmd = gcmd.get('COMMAND')
+        if cmd in ('START', 'STOP', 'READ') and not self.allow_legacy_pa:
+            raise gcmd.error('Use BDP_PA_CALIBRATE with [bdpressure_calibrate], not legacy PA macros')
        # self.gcode.respond_info("Send %s to bdpressure:%s"%(cmd,self.bd_name))
         if 'START' in cmd:
             self.cmd_start(gcmd)
@@ -462,6 +470,8 @@ class BD_Pressure_Advance:
         return True       
 
     def cmd_USB_INIT(self, gcmd):
+        if self.last_state:
+            raise gcmd.error('Finish PA calibration before reinitializing sensor')
         if not self.usb_protocol:
             raise gcmd.error('BDP_USB_INIT requires usb_protocol: 1')
         mode = self.read_register_address(48, 1)[0]
