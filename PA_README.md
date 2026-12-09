@@ -1,6 +1,6 @@
 # Tagged automatic PA
 
-USB 1.0 has preliminary hardware verification on Evan's printer. This PA update
+USB 1.0 has preliminary hardware verification. This PA update
 passes native tests and real Klipper file-output integration; physical PA testing
 is next. No live printer files were changed by development.
 

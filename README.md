@@ -1,6 +1,6 @@
 # bdpressureE: USB and tagged automatic PA
 
-USB has preliminary hardware verification on Evan's printer. Tagged PA passes
+USB has preliminary hardware verification. Tagged PA passes
 native tests and real Klipper virtual integration; physical PA checks are next.
 See [PA_README.md](PA_README.md) for the new controller and firmware 1.1.0.
 Images are in `firmware_src/release_hex/`, with matching SHA256 files at root.
