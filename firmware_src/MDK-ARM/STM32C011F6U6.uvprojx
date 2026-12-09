@@ -407,6 +407,11 @@
               <FilePath>..\Core\Src\bdp_format.c</FilePath>
             </File>
             <File>
+              <FileName>bdp_pa_window.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\bdp_pa_window.c</FilePath>
+            </File>
+            <File>
               <FileName>ads1220.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Core\Src\ads1220.c</FilePath>

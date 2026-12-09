@@ -25,10 +25,11 @@ extern "C" {
 #define SAMPLES 30
 #define RAW_DATE_LEN 256*3	
  
-void find_normal(unsigned int *r_data,int length);
-char has_plus(unsigned int *r_data,int length);
+void pa_reset_state(void);
+void find_normal(const int *r_data,int length);
+int has_plus(const int *r_data,int length);
 //void value_count(unsigned int *raw_data,unsigned int length, unsigned char nl);
-int get_low_value(unsigned int *r_data,int length);
+int get_low_value(const int *r_data,int length);
 
 
 /* USER CODE END EC */

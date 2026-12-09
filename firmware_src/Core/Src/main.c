@@ -30,6 +30,7 @@
 
 #include "iousart.h"
 #include "bdp_usb.h"
+#include "bdp_pa_window.h"
 #include <stddef.h>
 #include "pa.h"
 #include "ADS1220.h"
@@ -118,7 +119,11 @@ _Static_assert(offsetof(Receive_D, ext_magic) == 54, "extension offset changed")
 uint32_t bdp_sample_seq, bdp_sample_tick;
 static uint32_t bdp_pa_seq;
 static int32_t bdp_last_raw;
-void bdp_pa_ready(void) { bdp_pa_seq++; }
+void bdp_pa_ready(const int32_t metrics[5])
+{
+    bdp_pa_seq++;
+    bdp_pa_window_event(metrics, bdp_sample_tick, bdp_sample_seq);
+}
 
 //#define RAW_DATE_LEN 256*3
 
@@ -140,7 +145,7 @@ int re_index=0,re_end=0;
 int normal_tmp[5]={0,0,0,0,0},normal_z=0,z_cnt=0;
 volatile unsigned int tim14_n =0 ;
 int end_z=0;
-void find_normal_endstop(unsigned int *r_data,int length,char force);
+void find_normal_endstop(const int *r_data,int length,char force);
 void USART2_printf(char *fmt,...);
 void set_open(int log);
 
@@ -406,7 +411,7 @@ void set_open(int log)
 
 ///////////////////////////
 
-void find_normal_endstop(unsigned int *r_data,int length,char force)
+void find_normal_endstop(const int *r_data,int length,char force)
 {
 
     int s_avt = 0,i,min=0,max=0;
@@ -430,7 +435,7 @@ void find_normal_endstop(unsigned int *r_data,int length,char force)
         if(max<r_data[get_ix(i)])
             max=r_data[get_ix(i)];
     }
-    R_CMD.range=max-min;
+    R_CMD.range = max - min > 255 ? 255 : max - min;
 
     if((R_CMD.range>R_CMD.THRHOLD_Z || R_CMD.range>20)&&force==0)
         return;
@@ -550,7 +555,7 @@ uint8_t bdp_reg_read(uint8_t addr, uint8_t len, uint8_t *out)
     uint32_t words[4] = {bdp_sample_seq, bdp_sample_tick, (uint32_t)bdp_last_raw, bdp_pa_seq};
     uint32_t primask;
     static const char build[16] = BDP_USB_BUILD;
-    if (!len || len > 32 || (unsigned)addr + len > 108) return 1;
+    if (!len || len > 32 || (unsigned)addr + len > 140) return 1;
     primask = __get_PRIMASK();
     __disable_irq();
     for (i = 0; i < len; i++) {
@@ -559,18 +564,37 @@ uint8_t bdp_reg_read(uint8_t addr, uint8_t len, uint8_t *out)
         else if (off < 88) out[i] = (uint8_t)(words[(off - 72) / 4] >> (8 * ((off - 72) % 4)));
         else if (off < 104) out[i] = (uint8_t)build[off - 88];
         else if (off < 106) out[i] = (uint8_t)(bdp_uart_errors >> (8 * (off - 104)));
-        else out[i] = (uint8_t)(bdp_uart_drops >> (8 * (off - 106)));
+        else if (off < 108) out[i] = (uint8_t)(bdp_uart_drops >> (8 * (off - 106)));
+        else out[i] = bdp_pa_window[off - 108];
     }
     __set_PRIMASK(primask);
     return 0;
 }
 uint8_t bdp_reg_write(uint8_t addr, uint8_t value)
 {
+    static uint16_t pending_id;
     /* Whitelist: no arbitrary RAM writes and no writes to measurement fields. */
     switch (addr) {
+    case 108:
+    case 109:
+        if (bdp_pa_window[2] == 1) return 3;
+        if (addr == 108) pending_id = (pending_id & 0xff00) | value;
+        else pending_id = (pending_id & 255) | ((uint16_t)value << 8);
+        return 0;
+    case 110:
+        if (value == 0) { bdp_pa_window_abort(); return 0; }
+        if (value == 2 && bdp_pa_window[2] == 1) { bdp_pa_window_close(); return 0; }
+        if (value != 1) return 1;
+        if (R_CMD.status_clk != PA_OSR || bdp_pa_window[2] == 1) return 3;
+        r_index = 0;
+        memset(raw_dat, 0, sizeof(raw_dat));
+        pa_reset_state();
+        bdp_pa_window_open(pending_id);
+        return 0;
     case 48:
         if (value != ENDSTOP_OSR && value != PA_OSR) return 1;
         if (R_CMD.chk_state & 1) return 3;
+        if (value != PA_OSR) bdp_pa_window_abort();
         R_CMD.status_clk = value; return 0;
     case 49:
         if (value > 1) return 1;
@@ -604,7 +628,7 @@ uint8_t bdp_reg_write(uint8_t addr, uint8_t value)
 
 int process_triggered(void)
 {
-    int s_avt = 0,i,tmp_cn=0,vibration;
+    int s_avt = 0,i,tmp_cn=0;
     if (r_index>=RAW_DATE_LEN){
         r_index=0;
     }
@@ -622,7 +646,6 @@ int process_triggered(void)
     s_avt = s_avt/AVT_CN;
     check_update(s_avt-normal_z);
 
-    vibration =1;
     if(abs(s_avt-normal_z)>=R_CMD.THRHOLD_Z
             &&end_z==0 ){
         set_trigered(1);
@@ -640,9 +663,8 @@ void Pressure_advance(void)
 {
     if (r_index>(3*SAMPLES+1)){
         if (r_index >= RAW_DATE_LEN){
-            r_index = 0;
-            for(r_index=0;r_index<2*SAMPLES;r_index++)
-                raw_dat[r_index] = raw_dat[RAW_DATE_LEN-2*SAMPLES-1+r_index];
+            memmove(raw_dat, raw_dat + RAW_DATE_LEN - 2*SAMPLES,
+                    2*SAMPLES * sizeof(raw_dat[0]));
             r_index = 2*SAMPLES;
             return;
         }

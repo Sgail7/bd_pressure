@@ -4,7 +4,7 @@
 #include <stdarg.h>
 int bdp_vformat(char *out, unsigned cap, const char *fmt, va_list args);
 int bdp_format(char *out, unsigned cap, const char *fmt, ...);
-#define BDP_USB_BUILD "bdp-usb-1.0.0"
+#define BDP_USB_BUILD "bdp-usb-1.1.0"
 #define BDP_USB_MAX_DATA 32
 /* Hardware UART: existing CH340E connection, PA11/12 remapped to PA9/10. */
 void bdp_uart_init(void);
