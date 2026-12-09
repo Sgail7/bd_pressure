@@ -4,7 +4,7 @@
   * @author  Mark <markyueyue@gmail.com>
   * @version V1.0
   * @date    2026
-  * @brief   Main program body – firmware entry point and core control loop.
+  * @brief   Main program body ï¿½ firmware entry point and core control loop.
   * @copyright Copyright (c) 2025 pandapi3d.com. All rights reserved.
   * @license This software is licensed under terms that can be found in the LICENSE file
   *          in the root directory of this software component.
@@ -20,6 +20,7 @@
 #include <stdio.h>
 
 #include "pa.h"
+#include "bdp_usb.h"
 
 int threshold = 2;
 extern uint8_t *ram_i2c;
@@ -34,7 +35,7 @@ int low_max = 0;
 int low = 0;
 
 extern int raw_dat[RAW_DATE_LEN];
-unsigned int low_data[128];
+/* low_data was written but never read; avoid wasting 512 bytes of SRAM. */
 unsigned int out[10][2];
 int H_left = 0;
 int L_left = 0;
@@ -107,11 +108,10 @@ int get_low_value(unsigned int *r_data, int length)
     unsigned short min_L = r_data[length - 1];
     low_count = 0;
     int min_pos = 0;
-    memset(low_data, 0, sizeof(low_data));
+    /* No unused copy of the waveform. */
 
     for (i = length - 1; i >= 0; i--) {
         if (r_data[i] <= (normal - threshold)) {
-            low_data[low_count] = r_data[i];
             low_count = low_count + 1;
             if (low_count > 2 * SAMPLES)
                 return 0;
@@ -202,9 +202,16 @@ int get_low_value(unsigned int *r_data, int length)
 
     i = abs(Hk - av_t) / 10 + k_right +
         abs(H_right_value - H_left_value) / 10 + k_left;
-    sprintf(ram_i2c + 16, "R:%d,%d,%d,%d,%d\n",
-            i, k_left, k_right, (Hk - av_t), H_right_value - H_left_value);
-    USART2_printf(ram_i2c + 16);
+    if (bdp_format((char *)ram_i2c + 16, 32, "R:%d,%d,%d,%d,%d\n",
+                   i, k_left, k_right, (Hk - av_t), H_right_value - H_left_value) < 0) {
+        ram_i2c[16] = 0; /* Reject oversized result instead of publishing truncation. */
+        return 0;
+    }
+    {
+        extern void bdp_pa_ready(void);
+        bdp_pa_ready();
+    }
+    USART2_printf("%s", ram_i2c + 16);
 
     if (i >= 225)
         i = 255;

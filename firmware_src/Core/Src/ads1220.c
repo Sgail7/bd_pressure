@@ -5,7 +5,7 @@
   * @author  Mark <markyueyue@gmail.com>
   * @version V1.0
   * @date    2026
-  * @brief   Main program body – firmware entry point and core control loop.
+  * @brief   Main program body ï¿½ firmware entry point and core control loop.
   * @copyright Copyright (c) 2025 pandapi3d.com. All rights reserved.
   * @license This software is licensed under terms that can be found in the LICENSE file
   *          in the root directory of this software component.
@@ -47,7 +47,7 @@ void WriteOneByte(unsigned char command)
 
 char ReadOneByte(void)
 {
-    char result, i;
+    unsigned char result = 0, i;
     SCK_L;
     for (i = 0; i < 8; i++) {
         SCK_H;
@@ -101,7 +101,7 @@ void ADStartConversion(void)
 void ReadRegister(void)
 {
     unsigned char i;
-    unsigned long Data;
+    unsigned long Data = 0;
     CS_L;
     WriteOneByte(RREG | 0x03);
     for (i = 0; i < 4; i++) {

@@ -29,6 +29,8 @@
 #include "stm32c0xx_ll_iwdg.h"
 
 #include "iousart.h"
+#include "bdp_usb.h"
+#include <stddef.h>
 #include "pa.h"
 #include "ADS1220.h"
 /* USER CODE END Includes */
@@ -111,6 +113,12 @@ typedef struct
 } Receive_D;
 
 Receive_D  R_CMD;
+_Static_assert(sizeof(Receive_D) == 72, "I2C register layout changed");
+_Static_assert(offsetof(Receive_D, ext_magic) == 54, "extension offset changed");
+uint32_t bdp_sample_seq, bdp_sample_tick;
+static uint32_t bdp_pa_seq;
+static int32_t bdp_last_raw;
+void bdp_pa_ready(void) { bdp_pa_seq++; }
 
 //#define RAW_DATE_LEN 256*3
 
@@ -125,87 +133,56 @@ extern int normal;
 int raw_dat[RAW_DATE_LEN];
 int r_index=0;
 int edge,read_pa=-1;
-unsigned char pa_result[128];
-unsigned char pa_list=0;
+/* Unread upstream PA result array removed: it overflowed after 128 events. */
 
 uint8_t rxData[64],tmp_r;
 int re_index=0,re_end=0;
 int normal_tmp[5]={0,0,0,0,0},normal_z=0,z_cnt=0;
-unsigned int tim14_n =0 ;
+volatile unsigned int tim14_n =0 ;
 int end_z=0;
 void find_normal_endstop(unsigned int *r_data,int length,char force);
 void USART2_printf(char *fmt,...);
 void set_open(int log);
 
-unsigned char process_cmd(void)
+void bdp_legacy_command(const char *s)
 {
-    int j=0;
-    unsigned char cmd=0;
-    if(sizeof(rxData)<1)
-        return 1;
-    for(j=1;j<sizeof(rxData);j++)
-    {
-        if(rxData[j]==';')
-        {
-            cmd = rxData[j-1];
-            if(cmd=='l'){ // in pressure advance mode
-                USART2_printf("PA mode\n");
-                R_CMD.status_clk= PA_OSR;
-            }
-            else if(cmd=='e'){ // in probe mode
-                USART2_printf("endstop mode\n");
-                R_CMD.status_clk= ENDSTOP_OSR;
-                find_normal_endstop(raw_dat,r_index,1);
-            }
-            else if(cmd=='d'){ // out data
-                R_CMD.out_data_mode=1;
-            }
-            else if(cmd=='D'){ // disable data out
-                R_CMD.out_data_mode=0;
-            }
-            else if(cmd=='i'){ // inverat the raw data
-                R_CMD.invert_data=0;
-            }
-            else if(cmd=='I'){ //
-                R_CMD.invert_data=1;
-            }
-            else if(cmd=='N'){ // use the current data
-                R_CMD.set_normal=1;
-                set_open(0);
-            }
-            else if(cmd=='n'){ // auto find normal_z by default
-                R_CMD.set_normal=0;
-            }
-            else if((cmd>='0')&&(cmd<='9')){ // disable data out
-                R_CMD.THRHOLD_Z=cmd-'0';
-                if(j>=2){
-                    if(rxData[j-2]>'0'&&rxData[j-2]<='9'){
-                        R_CMD.THRHOLD_Z+=(rxData[j-2]-'0')*10;
-                    }
-                }
-                USART2_printf("THRHOLD_Z: %d\n",R_CMD.THRHOLD_Z);
-            }
-            memset(rxData,0,sizeof(rxData));
-            break;
+    unsigned n = strlen(s), value;
+    if (n && n <= 2 && s[0] >= '0' && s[0] <= '9') {
+        value = s[0] - '0';
+        if (n == 2) {
+            if (s[1] < '0' || s[1] > '9') return;
+            value = value * 10 + s[1] - '0';
         }
-
+        R_CMD.THRHOLD_Z = value;
+        USART2_printf("THRHOLD_Z: %d\n", value);
+        return;
     }
-    return cmd;
+    if (n != 1) return;
+    switch (*s) {
+    case 'l': R_CMD.status_clk = PA_OSR; USART2_printf("PA mode\n"); break;
+    case 'e':
+        R_CMD.status_clk = ENDSTOP_OSR;
+        find_normal_endstop(raw_dat, r_index, 1);
+        USART2_printf("endstop mode\n"); break;
+    case 'd': R_CMD.out_data_mode = 1; break;
+    case 'D': R_CMD.out_data_mode = 0; break;
+    case 'i': R_CMD.invert_data = 0; break;
+    case 'I': R_CMD.invert_data = 1; break;
+    case 'N': R_CMD.set_normal = 1; set_open(0); break;
+    case 'n': R_CMD.set_normal = 0; break;
+    default: break;
+    }
 }
 
 void USART2_printf(char *fmt,...)
 {
-    uint32_t i,length;
+    int n;
     va_list ap;
     va_start(ap,fmt);
-    vsprintf(usart_txBuff,fmt,ap);
+    n = bdp_vformat(usart_txBuff, sizeof(usart_txBuff), fmt, ap);
     va_end(ap);
-    length=strlen((const char*)usart_txBuff);
-    while((USART2->ISR&0x40)==0);
-    for(i=0;i<length;i++)
-    {
-        iouart1_SendByte(usart_txBuff[i]);
-    }
+    if (n > 0 && n < (int)sizeof(usart_txBuff))
+        bdp_uart_send(usart_txBuff, (unsigned)n, 0);
 }
 /*
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) // 2ms
@@ -440,7 +417,7 @@ void find_normal_endstop(unsigned int *r_data,int length,char force)
             USART2_printf("n:%d\n",s_avt);
             return;
         }*/
-    if(length<=31)
+    if(bdp_sample_seq < 32)
         return;
 
 
@@ -563,6 +540,68 @@ static void check_measure(uint32_t now, uint32_t mag)
     }
 }
 
+/* Register bridge: read-only metadata follows unchanged 0..71 I2C table.
+ * 72 seq32, 76 tick32, 80 scaled raw int32, 84 PA seq32,
+ * 88 build ID[16], 104 UART errors16, 106 TX drops16. All LE.
+ */
+uint8_t bdp_reg_read(uint8_t addr, uint8_t len, uint8_t *out)
+{
+    unsigned i, off;
+    uint32_t words[4] = {bdp_sample_seq, bdp_sample_tick, (uint32_t)bdp_last_raw, bdp_pa_seq};
+    uint32_t primask;
+    static const char build[16] = BDP_USB_BUILD;
+    if (!len || len > 32 || (unsigned)addr + len > 108) return 1;
+    primask = __get_PRIMASK();
+    __disable_irq();
+    for (i = 0; i < len; i++) {
+        off = addr + i;
+        if (off < 72) out[i] = ram_i2c[off];
+        else if (off < 88) out[i] = (uint8_t)(words[(off - 72) / 4] >> (8 * ((off - 72) % 4)));
+        else if (off < 104) out[i] = (uint8_t)build[off - 88];
+        else if (off < 106) out[i] = (uint8_t)(bdp_uart_errors >> (8 * (off - 104)));
+        else out[i] = (uint8_t)(bdp_uart_drops >> (8 * (off - 106)));
+    }
+    __set_PRIMASK(primask);
+    return 0;
+}
+uint8_t bdp_reg_write(uint8_t addr, uint8_t value)
+{
+    /* Whitelist: no arbitrary RAM writes and no writes to measurement fields. */
+    switch (addr) {
+    case 48:
+        if (value != ENDSTOP_OSR && value != PA_OSR) return 1;
+        if (R_CMD.chk_state & 1) return 3;
+        R_CMD.status_clk = value; return 0;
+    case 49:
+        if (value > 1) return 1;
+        R_CMD.out_data_mode = value; return 0;
+    case 50:
+        if (!value || (R_CMD.chk_state & 1)) return 1;
+        R_CMD.THRHOLD_Z = value; return 0;
+    case 52:
+        if (value != 1) return 1;
+        if (R_CMD.status_clk != ENDSTOP_OSR || (R_CMD.chk_state & 1)) return 3;
+        if (bdp_sample_seq < 32) return 4;
+        find_normal_endstop(raw_dat, r_index, 1);
+        R_CMD.set_normal = 2;
+        set_open(0); return 0;
+    case 53:
+        if (value > 1 || (R_CMD.chk_state & 1)) return 1;
+        R_CMD.invert_data = value; return 0;
+    case 56:
+        if (value > 1) return 1;
+        if (R_CMD.status_clk != ENDSTOP_OSR) return 3;
+        if (value && (R_CMD.chk_state & 1)) return 3;
+        if (value && bdp_sample_seq < 256) return 4;
+        /* Execute before acknowledging. STOP results are stable immediately. */
+        R_CMD.chk_ctrl = value;
+        check_update(0);
+        if (value) check_update(0);
+        return 0;
+    default: return 2;
+    }
+}
+
 int process_triggered(void)
 {
     int s_avt = 0,i,tmp_cn=0,vibration;
@@ -593,6 +632,7 @@ int process_triggered(void)
         set_open(1);
         return 0;
     }
+    return end_z;
 }
 
 
@@ -612,8 +652,7 @@ void Pressure_advance(void)
             if (edge > 0){
                 int ret = get_low_value(raw_dat,edge);
                 if(ret>0){
-                    pa_result[pa_list] = ret;
-                    pa_list++;
+                    /* Result published by pa.c with sequence number. */
                     r_index = 0;
                     memset(raw_dat,0,sizeof(raw_dat));
                 }
@@ -623,29 +662,7 @@ void Pressure_advance(void)
 
 }
 
-void Flash_OB_Handle(void) {
-    FLASH_OBProgramInitTypeDef optionsbytesstruct;
-    bool UPDATE = false;
-
-    HAL_FLASHEx_OBGetConfig(&optionsbytesstruct);
-    uint32_t userconfig = optionsbytesstruct.USERConfig;
-
-    if((userconfig & FLASH_OPTR_nBOOT_SEL_Msk) != OB_BOOT0_FROM_PIN) {
-        userconfig &= ~FLASH_OPTR_nBOOT_SEL_Msk;
-        userconfig |= OB_BOOT0_FROM_PIN;
-        UPDATE = true;
-    }
-
-    if(UPDATE) {
-        optionsbytesstruct.USERConfig = userconfig;
-        HAL_FLASH_Unlock();
-        HAL_FLASH_OB_Unlock();
-        HAL_FLASHEx_OBProgram(&optionsbytesstruct);
-        HAL_FLASH_OB_Launch();
-        HAL_FLASH_OB_Lock();
-        HAL_FLASH_Lock();
-    }
-}
+/* No application code writes flash or boot option bytes. */
 /* USER CODE END 0 */
 
 /**
@@ -655,9 +672,6 @@ void Flash_OB_Handle(void) {
 int main(void)
 {
     /* USER CODE BEGIN 1 */
-    unsigned int cn_t=0,i=0;
-    unsigned char cmd=0;
-    int adctmp;
     int tempA;
     uint8_t reset_cause;
 
@@ -692,11 +706,12 @@ int main(void)
     re_index=0;
     re_end=0;
     offset=0;
-    Flash_OB_Handle();
+    /* Never modify boot option bytes from application firmware. */
+    bdp_uart_init();
     memset(&R_CMD.version[0],0,sizeof(R_CMD));
 
     ram_i2c = &R_CMD.version[0];
-    sprintf(R_CMD.version,"pandapi3dv1\n");
+    memcpy(R_CMD.version, "pandapi3dv1\n", sizeof("pandapi3dv1\n"));
     R_CMD.THRHOLD_Z=4;
     R_CMD.ext_magic[0]=EXT_MAGIC0;
     R_CMD.ext_magic[1]=EXT_MAGIC1;
@@ -730,16 +745,23 @@ int main(void)
             tempA=-tempA;
         tempA=tempA/1000   + 6000;
 
+        bdp_last_raw = tempA;
+        bdp_sample_seq++;
+        bdp_sample_tick = HAL_GetTick();
         raw_dat[r_index++]=tempA;
-        if(R_CMD.out_data_mode==1)
+        /* Limit legacy raw output to <=50 Hz so telemetry cannot starve replies. */
         {
-            USART2_printf("%d;\n",tempA);
+            static uint32_t raw_tick;
+            if(R_CMD.out_data_mode==1 && bdp_sample_tick - raw_tick >= 20) {
+                raw_tick = bdp_sample_tick;
+                USART2_printf("%d;\n",tempA);
+            }
         }
         if(R_CMD.status_clk==PA_OSR)
             Pressure_advance();
         else
             process_triggered();
-        process_cmd();
+        bdp_usb_poll();
         if(R_CMD.set_normal==1||normal_z==0)
         {
             R_CMD.set_normal=2;
