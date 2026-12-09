@@ -80,7 +80,8 @@ compatible, but do not operate two simultaneous controllers.
 | 106..107 | discarded TX message count uint16, saturated |
 
 Metadata 72..107 is exposed through USB bridge only, not appended to legacy
-physical-I2C table. Nothing beyond address 107 is readable. Reads are bounded
+physical-I2C table. Firmware 1.0 ends at address 107; firmware 1.1 adds the
+candidate window at 108..139 described below. Reads are bounded
 snapshots generated in main loop. PA driver uses sequence/result/sequence to
 reject a result replaced between serial reads; it still cannot establish an
 exact waveform-to-candidate association without future per-candidate gating.
@@ -99,6 +100,21 @@ reserve 96 TX bytes; raw/log messages can be dropped rather than delaying ADC.
 CRC detects typical corruption, not malicious senders. Legacy unchecksummed
 commands remain available for backward compatibility. No new firmware flashing,
 option-byte programming or arbitrary memory-write command is implemented.
+
+## Firmware 1.1 candidate windows
+
+Registers 108..139 form one 32-byte read-only result snapshot:
+`id:uint16, state:uint8, events:uint8, tick:uint32, res/lk/rk/Hk/Ha:int32[5],
+sample_sequence:uint32` (little endian).
+
+Write pending ID low/high bytes to 108/109, then write 110=1 to open/reset a
+window in PA mode. Write 110=2 to close, or 110=0 to abort. State is 0 idle,
+1 collecting, 2 closed. Opening clears detector history and baseline state.
+ID writes/open are denied while collecting. Changing to probe mode aborts it.
+Only a closed window with matching ID and exactly one event is accepted.
+First event is retained, further events counted as ambiguity. Registers 0..71
+and physical I2C remain unchanged. Build ID for this implementation is
+`bdp-usb-1.1.0`; UART framing is still protocol v1.
 
 ## Host safety behavior
 
