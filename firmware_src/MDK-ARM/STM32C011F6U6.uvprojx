@@ -397,6 +397,16 @@
               <FilePath>..\Core\Src\iousart.c</FilePath>
             </File>
             <File>
+              <FileName>bdp_usb.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\bdp_usb.c</FilePath>
+            </File>
+            <File>
+              <FileName>bdp_format.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\bdp_format.c</FilePath>
+            </File>
+            <File>
               <FileName>ads1220.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Core\Src\ads1220.c</FilePath>
