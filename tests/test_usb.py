@@ -149,7 +149,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(reply[:4], (0x1234, 0, 1234, 5678))
             self.assertEqual(len(reply[4]), length)
         reply = usb.parse_reply(self.fw.feed(usb.frame_request(1, 'V')).strip())
-        self.assertEqual(reply[4], b'bdp-usb-1.0.0')
+        self.assertEqual(reply[4], b'bdp-usb-1.1.0')
     def test_crc_corruption_never_writes(self):
         packet = usb.frame_request(1, 'W', 56, 1, b'\1')
         before = self.fw.lib.write_count()
@@ -260,6 +260,7 @@ class Tests(unittest.TestCase):
         sensor = driver_mod.BD_Pressure_Advance.__new__(driver_mod.BD_Pressure_Advance)
         sensor.port = 'usb'; sensor.usb_protocol = True; sensor.i2c = bus; sensor.thrhold = 3
         sensor.printer = p; p.lookup_object = lambda name: object()
+        sensor.last_state = 0
         # USB object has no usable legacy write/read path for these methods.
         sensor.set_probe_mode()
         self.assertEqual(bus.i2c_read([50], 1)['response'], bytes([3]))
