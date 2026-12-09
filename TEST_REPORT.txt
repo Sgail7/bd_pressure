@@ -1,0 +1,119 @@
+BDPRESSURE USB 1.0.0 — SOFTWARE VALIDATION REPORT
+===============================================
+
+Release classification: experimental engineering build, NOT hardware-qualified.
+Base: markniu/bd_pressure a6c1676f4689d6e05a703f49f3bca5ebb86b8f03.
+No printer/sensor was connected. Nothing flashed or activated automatically.
+
+1. ARM TARGET BUILD
+-------------------
+GNU Arm Toolchain 13.3.Rel1, arm-none-eabi-gcc 13.3.1 20240614.
+Cortex-M0+, Thumb, -Os, unsigned-char ABI, section garbage collection.
+Build command documented in USB_INSTALL.txt; full output: artifacts/build.log.
+
+Linked image:
+  flash load:               16564 / 32768 bytes (50.55%)
+  static initialized RAM:      28 bytes
+  static BSS excluding stack:4116 bytes
+  static RAM total:          4144 bytes
+  linker stack reserve:     1024 bytes
+  reported RAM incl reserve: 5168 / 6144 bytes (84.11%)
+  additional unallocated RAM: 976 bytes
+  _ebss: 0x20001030; _estack: 0x20001800 (2000 bytes above static data)
+
+No malloc, sbrk or original Flash_OB_Handle symbol in linked ELF. New bounded
+formatter supports only required integer/string formats; no printf heap use.
+USART1_IRQHandler is linked, overriding weak vendor vector. Compile-time
+asserts retain 72-byte I2C table and extension offset 54. GNU linker rejects
+flash overflow or insufficient 1 KiB stack space. No physical stack watermark
+or full target call-stack worst-case measurement performed.
+
+Build succeeded, 33 warning lines. Most are inherited signedness/unused-code
+warnings; GNU linker also reports unused nosys stubs and RWX ELF load segment.
+That ELF warning is not an OS executable permission configuration on this MCU.
+Do not interpret build as warning-free or complete upstream firmware audit.
+
+Supplied images:
+  BIN SHA256: 6ebaa1391fdeef3890175161605289127e0e7d39fec08838b6a9459883f0efb5
+  HEX SHA256: fb1ebc614bd9bec810bea49a37f4d8b263c731a9d6e172a5eb8e54fb889756af
+USB_HEX.sha256 verifies supplied experimental HEX. Original local bundle also
+had a full SHA256SUMS manifest. Checksums prove transfer integrity against
+supplied manifest, NOT independent trust in this author.
+
+2. AUTOMATED TESTS
+------------------
+24 Python unittest tests pass, including ready-callback USB-I/O regression.
+Rerun tests from this checkout; artifacts/ logs refer to original local bundle. Native gcc compiles
+ACTUAL portable firmware parser/formatter with -Wall -Wextra -Werror into a
+shared library. Python drives actual framing code against that C parser.
+
+Coverage:
+- CRC known vector, 1..32-byte reply sizes, build handshake.
+- Fresh-boot handshake required before framed register access.
+- Corrupted write frames do not invoke write callback.
+- Invalid shapes with valid CRC rejected.
+- Byte-by-byte fragmented requests; bounded overflow and resynchronization.
+- 500 deterministic random malformed inputs in unittest.
+- Write acknowledgement and forbidden-write reply propagation.
+- Bounded formatter, signed INT_MIN/INT_MAX and overflow.
+- Python serial transport fragmented replies mixed with legacy/raw lines,
+  stray transaction IDs, corrupt reply rejection, timeouts/no write retry.
+- ADC freshness repeats, backward/reset values and uint32 rollover.
+- Actual guard module: simulated contact, loss, stale data -> shutdown;
+  unavailable sensor ARM aborts before motion script can proceed.
+- Actual load-check module START/STOP/QUERY over USB register adapter.
+- Actual main driver probe/reset register routes, stale PA rejection and
+  safe handling of short warmup runs.
+- Native UART-driver test: TX order/full-buffer handling, reply reserve,
+  RX overflow/framing-error recovery, GPIO-init intent and retained TIM14
+  auto-baseline clock callback, using fake peripheral registers.
+- Existing physical-I2C locking API remains callable.
+- Installer: old regular file and symlink content backup, link installation,
+  rollback, absent-file removal and active-service refusal.
+
+IMPORTANT TEST BOUNDARIES:
+Firmware hardware/register callbacks in native harness are test stubs. This
+suite DOES NOT exercise physical STM32 peripherals, real interrupt timing,
+actual ADC/baseline/load-check timing, or a running Klipper reactor. UART
+queue/clock callback logic executes against fake peripheral registers only.
+Python mock
+reactor is single-threaded and does not prove scheduling or mutex contention
+under real print load. Main driver routing is tested without live MCU objects.
+Physical I2C has API regression coverage only, not electrical testing.
+
+3. SANITIZER FUZZ RUN
+--------------------
+100000 deterministic malformed strings through actual C parser/formatter,
+native gcc -fsanitize=address,undefined. Completed with no sanitizer findings.
+Log: artifacts/sanitizer.log; source: tests/fuzz_parser.c.
+This is parser memory-safety evidence, not a proof about whole firmware.
+
+4. ADDITIONAL CHECKS
+-------------------
+Python compileall passes for modified driver/tool/test files.
+Bash syntax checks pass for installer/wrapper/rollback scripts.
+UART pin remap/AF1 confirmed against STM32C011 datasheet, alternate function
+mapping for logical PA9 TX and PA10 RX and package PA11/12 remap footnote.
+Schematic confirms existing CH340E TX/RX connection over daughterboard FPC.
+Source patch provided at artifacts/source-changes.patch.
+Extracted distribution independently checked: manifest, tests and separate-path
+GNU rebuild; supplied BIN and HEX byte-identical to rebuilt outputs.
+
+5. REQUIRED HARDWARE ACCEPTANCE — STILL OUTSTANDING
+---------------------------------------------------
+- Verify firmware backup, correct target bootloader, write/verify and recovery.
+- USB cold starts, ADC sample advance, no recurring framing/overrun errors.
+- Probe electrical polarity, gentle-touch trigger/release, unchanged safe
+  force, slow supervised homing, hot/cold PROBE_ACCURACY.
+- Stationary noise/false-trigger baseline with heaters/fans.
+- Known-loaded vs empty-path purge checks, start/stop timing and threshold
+  separation using real filament/hotend.
+- Guard log characterization; stationary contact and sensor-loss shutdown;
+  measured stop distance before guarding any motion.
+- PA equivalence and repeated-run consistency, sensor freshness under load.
+- Long-duration USB/host load, reconnect, power/reset and buffer saturation.
+- Actual firmware stack high-water and physical-I2C compatibility if used.
+
+Until these pass, don't rely on this build for unattended operation or treat
+software tests as evidence that collisions are prevented. Keep rollback image
+and matching driver/config backups available.

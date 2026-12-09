@@ -1,3 +1,13 @@
+# Experimental USB feature branch — bdpressureE
+
+Read **[USB_INSTALL.txt](USB_INSTALL.txt)** before use. This checkout adds custom
+firmware + Klipper USB register support. Compiled and software-tested, **not
+hardware-validated**. No safety certification. Historical firmware below is
+NOT the new image; supplied image lives in `artifacts/bdpressure-usb.hex`.
+See `TEST_REPORT.txt`, `USB_PROTOCOL.md`, and `SHA256SUMS`.
+
+---
+
 #  Auto PA Calibration
 <img src="https://cdn.hackaday.io/images/9126891778570065542.jpg" width='600'>
 

@@ -1,0 +1,379 @@
+BDPRESSURE E: USB FEATURE SUPPORT — IMPLEMENTATION & INSTALLATION
+===============================================================
+
+GITHUB SOURCE CHECKOUT NOTE
+Build with `make -C firmware_src`. Source-build images are in
+firmware_src/build-usb/. Supplied experimental image is
+firmware_src/release_hex/BDpressureE_usb_1.0.0.hex; verify using USB_HEX.sha256.
+The artifacts/, SHA256SUMS and transfer-bundle paths below describe the original
+local commissioning bundle, NOT files supplied by a Git clone. Preserve backups
+and follow the same hardware acceptance gates when installing from source.
+
+STATUS: EXPERIMENTAL, COMPILED AND SOFTWARE-TESTED; NOT HARDWARE-VALIDATED.
+No sensor flashed, no services restarted, no active printer config changed.
+Do not start with an unattended print or assume collision guard is certified.
+
+Deliverables
+------------
+Source checkout: ~/Projects/bd_pressure_usb/
+Transfer bundle: ~/Projects/config/bdpressure_usb_bundle.tar.gz
+This guide:      ~/Projects/config/BDPressure_USB_install.txt
+Inside bundle:   USB_INSTALL.txt, USB_PROTOCOL.md, TEST_REPORT.txt,
+                artifacts/ firmware, SHA256SUMS, source, host drivers, tests.
+The .hex to install is artifacts/bdpressure-usb.hex, NOT an older file in
+firmware_src/release_hex/ or MDK-ARM/. Those historical images remain upstream.
+
+HIGH LEVEL: WHAT CHANGED
+-----------------------
+Your wiring stays USB + Z/GND. SDA, SCL and external connector 5 V remain
+unconnected. Factory CH340E bridges USB to sensor MCU UART; firmware now
+exposes existing load-check/diagnostic registers through that same UART.
+
+Features available through USB:
+- Existing BDP_CHECK_START / STOP / QUERY: peak pressure change, accumulated
+  and longest sustained threshold duration; computation stays on sensor.
+- Existing BDP_GUARD_ARM / DISARM / QUERY: log or shutdown mode, with USB
+  freshness checks and fail-closed sensor-error handling in stop mode.
+- Reset cause, sensor uptime, I2C recovery diagnostics (zero is normal when
+  I2C unused), plus new UART errors / dropped-output counters.
+- BDP_USB_QUERY: explicit firmware build ID, sample counter/time, scaled raw
+  sensor value, PA-result sequence and USB parser diagnostics.
+- Existing PA operation and physical Z probe signal retained. USB PA reads
+  reject repeated/torn result records; warmup-list deletion bug fixed.
+- Legacy UART commands retained, including d;/D; raw output. Legacy raw text
+  rate capped at 50 Hz to reserve bandwidth; it is not an unthrottled ADC dump.
+
+Architecture:
+1. Replaced software bit-banged UART with interrupt-driven USART1 on SAME
+   physical PA11/PA12 pins, using STM32C011's documented PA9/PA10 remap and
+   AF1. Hardware handles serial bit timing. No board modification required.
+2. Bounded RX/TX rings and main-loop command parser. Transmission does not
+   block ADC acquisition or probe processing. Log/raw output is expendable;
+   one full framed command reply always has reserved queue space.
+3. New versioned ASCII request/reply frames carry CRC16, request ID, ADC
+   sample sequence and sample timestamp. Bad/truncated/oversized frames do
+   not perform register writes. Writes use explicit register/value whitelist.
+4. Single locked Klipper USB transport owns reads/writes. Existing modules
+   see register-bus API, not a second serial reader or actual MCU I2C device.
+5. Firmware must receive fresh version handshake after every MCU reset.
+   Subsequent reads fail until host reconnects: armed stop-mode guard cannot
+   silently continue after sensor reboot with a new zero/default threshold.
+6. Sensor counters execute on sensor before write acknowledgement. USB
+   buffering therefore doesn't determine measured purge-pressure duration.
+
+Files: firmware Core/Src/bdp_usb.c, bdp_format.c, iousart.c, main.c, pa.c,
+ads1220.c; new GNU Makefile/linker script; klipper/bdpressure_usb.py and
+updated bdpressure.py / bdp_guard.py. bdpressure_check.py's measuring logic
+is unchanged; transport compatibility makes it work over USB.
+
+WHY TRUST IT — AND LIMITS
+------------------------
+Trust evidence, not an assurance from me:
+- Actual Cortex-M0+ firmware cross-compiled with GNU Arm 13.3.Rel1. ELF,
+  map, HEX, BIN and checksums supplied. Linker checks 32 KiB flash / 6 KiB
+  RAM and reserves 1 KiB stack. No heap/printf allocation in new firmware.
+- 24 automated tests: actual C parser + actual Python transport round trips,
+  framing/CRC/fragmentation/resynchronization, no write retries, missing or
+  stale sensor data, guard shutdown paths, load-check transport integration,
+  driver register routing, PA stale/short-run regressions and installer
+  backup/rollback. Native UART ring/error handling and retained baseline timer
+  callback also tested with fake peripheral registers. Hardware callbacks are
+  stubbed in native protocol tests.
+- 100,000 malformed inputs through actual C parser under AddressSanitizer
+  and UndefinedBehaviorSanitizer; no detected memory/undefined-behavior error.
+- UART pin remap checked against ST STM32C011 datasheet alternate-function
+  table and April 13 bdpressureE schematic. Original Z/ADC pin assignments,
+  ADC settings, probe threshold algorithm and I2C table 0..71 retained.
+- Source/diff and repeatable test/build instructions provided for review.
+- Removed original application option-byte rewrite routine. New application
+  never writes its own flash or boot option bytes.
+
+What is NOT proven: boot/ADC/probe behavior on your actual board; timing under
+real Klipper load; electrical compatibility of an unknown board variant;
+physical stopping distance; probe repeatability; PA equivalence; long-print
+stability or firmware stack high-water use. No real Klipper instance/device
+was available here. Build warnings include upstream signedness/unused-code
+warnings and GNU embedded linker/stub warnings; this is NOT warning-free code.
+TEST_REPORT.txt gives exact measurements and evidence boundaries.
+
+This firmware is based on upstream a6c1676f4689d6e05a703f49f3bca5ebb86b8f03,
+not a decompilation of your unknown shipped image. Sensor raw output is scaled
+ADC-derived data, NOT calibrated Newtons. Existing PA heuristic is NOT replaced
+with a robust statistical fit; sequence checks improve freshness but cannot
+perfectly associate every waveform to a candidate without per-pass gating.
+
+Guard is secondary protection, not a safety-rated interlock. Default example
+50 ms poll interval means interval BETWEEN transactions; serial transfer,
+host scheduling, consecutive samples and shutdown add delay. At 100 mm/s,
+100 ms already means 10 mm travel. Cable-loss shutdown can take usb_timeout
+(default 250 ms) plus scheduling. Never use it to justify unsafe clearances.
+
+INSTALL: STOP AT ANY FAILED CHECKPOINT
+-------------------------------------
+Paths below assume usual Pi host layout ~/klipper and ~/printer_data/config.
+~/Projects/config here may be a working copy, not live printer config. Apply
+changes on actual printer host to config Klipper really loads.
+
+1. PREPARE / TRANSFER
+   Finish/cancel print. Put nozzle safely clear of bed while printer still
+   operates normally; support axes if power-off could let them drop. Power
+   printer off before disconnecting hardware. Have emergency stop accessible.
+   Record current probing behavior and save a known-good configuration.
+
+   Transfer bdpressure_usb_bundle.tar.gz to printer host HOME. Then:
+     cd ~
+     mkdir -p bd_pressure_usb
+     tar -xzf bdpressure_usb_bundle.tar.gz -C bd_pressure_usb
+     cd ~/bd_pressure_usb
+     sha256sum -c SHA256SUMS
+
+   All listed files must verify. Do NOT unpack over original ~/bd_pressure
+   checkout; old driver symlinks must remain restorable.
+
+   Back up live config and stop Klipper:
+     mkdir -p ~/bdp_usb_backups
+     cp -a ~/printer_data/config ~/bdp_usb_backups/config_before_usb
+     sudo systemctl stop klipper
+
+   Choose different backup directory if that backup already exists; preserve
+   first known-good copy. Also save current Klipper checkout revision:
+     git -C ~/klipper rev-parse HEAD
+
+2. BUILD A CURRENT STM32FLASH (PI OS / DEBIAN EXAMPLE)
+     sudo apt install git build-essential python3-serial
+     cd ~
+     git clone https://git.code.sf.net/p/stm32flash/code stm32flash-src
+     make -C ~/stm32flash-src
+
+   If directory exists, inspect it rather than overwriting it. Old distro
+   stm32flash builds may not recognize STM32C011 device 0x0443. Compiler tool
+   isn't needed for installation when using supplied HEX.
+
+3. BOOTLOADER ENTRY / FULL FLASH BACKUP — BEFORE WRITING
+   With printer off and Klipper stopped, unplug sensor's external 5-pin harness
+   (your Z/GND connection) so no other board can power/backfeed sensor. Remove
+   USB power. Hold sensor BOOT, plug USB directly into Pi, release BOOT.
+   No I2C wiring needs adding. Do not work on powered mainboard connectors.
+
+   Identify sensor serial path by comparing unplugged/plugged device lists:
+     ls -l /dev/serial/by-path/
+
+   Set actual path, NOT literal placeholder:
+     PORT=/dev/serial/by-path/REPLACE_WITH_SENSOR_PORT
+     ~/stm32flash-src/stm32flash -b 115200 "$PORT"
+
+   Must identify STM32C011xx, device ID 0x0443. This confirms chip, not PCB
+   revision. Different chip, unexplained error or missing BOOT access: STOP.
+
+   Read full application flash:
+     BACKUP=~/bdp_usb_backups/sensor_before_usb_$(date +%Y%m%d_%H%M%S).bin
+     ~/stm32flash-src/stm32flash -b 115200 -r "$BACKUP" -S 0x08000000:32768 "$PORT"
+     stat -c %s "$BACKUP"
+     sha256sum "$BACKUP"
+
+   Size MUST be exactly 32768. Keep copy off Pi and record actual path/hash.
+   For stronger check, read a second time to another file and cmp both reads.
+   No valid backup, no flash. Do not alter option bytes, RDP or protection.
+
+4. FLASH AND VERIFY
+     ~/stm32flash-src/stm32flash -b 115200 -w ~/bd_pressure_usb/artifacts/bdpressure-usb.hex -v "$PORT"
+
+   Require successful write AND verify. ROM bootloader is separate from
+   application flash, but that is not a guarantee against wrong-device/power
+   mistakes. Never use a G-board or historical release HEX by mistake.
+   Disconnect/reconnect USB WITHOUT BOOT to run new application. Leave SKR
+   harness disconnected initially; Klipper stays stopped.
+
+5. READ-ONLY USB COMMISSIONING — NO MOVEMENT
+     cd ~/bd_pressure_usb
+     python3 tools/check_usb.py /dev/serial/by-path/ACTUAL_SENSOR_PATH --count 100
+
+   Recheck path after replug; ttyUSB numbers can change. This script owns serial
+   port exclusively, so do NOT run it while Klipper uses sensor. It sends only
+   version/read commands, no threshold changes or extrusion/motion commands.
+
+   Expect firmware bdp-usb-1.0.0; advancing sample sequence/time, finite raw and
+   delta values, zero UART errors under normal use. Nonzero TX drops may mean
+   discarded legacy diagnostic text; repeated growth needs investigation.
+   No reply, boot loop, frozen values, noisy/implausible output or errors:
+   STOP and rollback. Do not attempt homing to see whether it fixes itself.
+
+6. INSTALL FOUR KLIPPER MODULES
+   With Klipper still stopped:
+     bash ~/bd_pressure_usb/klipper/install-usb.sh ~/klipper
+
+   Script prints driver-backup directory under ~/bdp_usb_driver_backups/.
+   Record it. Script preserves old links and content, links four new files,
+   and refuses if default klipper service is active. If your service has a
+   different name, stop it manually too. No services/config/firmware modified
+   by installer itself. No sudo needed for files owned by printer user.
+
+7. UPDATE LIVE CONFIG, KEEP SAFETY FEATURES DISABLED INITIALLY
+   EDIT existing section in bd_pressure.cfg; don't duplicate it:
+
+     [bdpressure bd_pa]
+     port: usb
+     serial: YOUR_EXISTING_SENSOR_SERIAL_PATH
+     baud: 38400
+     thrhold: 3
+     usb_protocol: 1
+     usb_timeout: 0.25
+
+   Keep known-good serial path unless actual port changed. Add:
+
+     [bdpressure_check]
+     sensor: bd_pa
+
+   Don't add guard yet. Existing [probe] pin ^PC15 and Z/GND wiring stay.
+   Don't replace any other printer sections with upstream example config.
+
+   IMPORTANT: your initial Z homing_speed is 15 mm/s, despite probe speed 1.
+   Before supervised first homing, lower [stepper_z] homing_speed to 1.0 and
+   second_homing_speed to 0.5; consider [probe] speed 0.5. Restore/tune later
+   only from measured behavior. These are explicit manual config changes;
+   no such changes were applied automatically in local config.
+
+   Keep LOAD/UNLOAD variable_check_enabled: 0 until measurements validated.
+   Previous BDPressure_notes.txt I2C-only limitation applies to upstream, NOT
+   this new firmware/driver combination. Old macro comment/error mentioning
+   I2C can be updated; its check implementation itself works with new driver.
+
+8. RECONNECT PROBE AND TEST WITH NO AXIS MOVEMENT
+   Power off/unplug USB before reconnecting Z/GND harness. Ensure printer's
+   power state and connectors are safe, reconnect original harness, then
+   restore normal power/USB. Start Klipper:
+     sudo systemctl start klipper
+
+   Config error/timeout: STOP. Check correct module links, serial identity,
+   usb_protocol option and logs. Never run standalone serial tool concurrently.
+   Console commands, each on separate line:
+     BDP_USB_INIT
+     BDP_USB_QUERY
+     BDP_CHECK_QUERY
+     QUERY_PROBE
+
+   Expect build ID, extension readings and open probe while nozzle unloaded.
+   With nozzle cold/clear, apply ONLY gentle touch, QUERY_PROBE again, release
+   and query again. It must reliably toggle and recover. Never load hot nozzle
+   by hand. If trigger polarity/behavior changed, stop; don't guess invert pin.
+
+   With nozzle free and still, baseline test:
+     M400
+     G4 P500
+     BDP_CHECK_START
+     G4 P2000
+     BDP_CHECK_STOP
+
+   Observe longest near zero, not sustained false pressure. Repeat with fans
+   and heaters in normal conditions before trusting threshold behavior.
+
+9. SUPERVISED PROBING AND LOAD CHECK
+   Only after step 8 passes: slow supervised Z homing, then PROBE_ACCURACY at
+   safe known bed location. Confirm force/repeatability comparable to known
+   working behavior. Re-establish Z offset and mesh if necessary. Contact
+   firmware algorithm retained, but changing UART/compiler still needs tests.
+
+   Heat nozzle to appropriate material temperature and park over purge area.
+   Try LOAD_FILAMENT CHECK=1 and UNLOAD_FILAMENT CHECK=1. Defaults use existing
+   30 mm/s ceiling, 20 mm/s load/retract and 5 mm/s purge; reduce for hotend.
+   Compare several good purges against known empty-path tests. Tune each
+   check_min_ms between good/bad distributions. Check must reject no-filament
+   purge; inspect physically, don't run dry extrusion repeatedly unattended.
+
+   Unload check confirms PRE-UNLOAD purge, not final empty filament path.
+   A failed check aborts macro. No automatic resume or active-print pause
+   policy added. Set check_enabled: 1 in each macro only after validation.
+
+10. OPTIONAL GUARD: LOG FIRST, NEVER BLANKET-WRAP G28/MESH
+    After probing/load checks stable, add:
+
+      [bdp_guard]
+      sensor: bd_pa
+      mode: log
+      threshold: 30
+      samples: 3
+      interval: 0.05
+      timeout: 600
+      max_errors: 1
+
+    threshold 30 is uncalibrated starting point. At M400 with nozzle free:
+      BDP_GUARD_ARM PHASE=stationary MODE=log
+      G4 P2000
+      BDP_GUARD_QUERY
+      M400
+      BDP_GUARD_DISARM
+
+    Next log safe NON-CONTACT moves and collect vibration peaks. No automatic
+    guard wrappers installed: your homing_override mixes XY motion with Z
+    contact. Do not arm around Z homing, probe descent, mesh/QGL contact,
+    extrusion, filament loads/cuts or wiping. Disarm before intentional force.
+    ARM rezero requires completely free, unloaded nozzle. Timer auto-disarms
+    after timeout; don't interpret that as continuous protection.
+
+    Only after measured behavior and physical stopping-distance validation,
+    selectively use MODE=stop for known non-contact moves. Default max_errors
+    1 shuts Klipper down on first read/CRC-timeout/stale-data failure while
+    armed, not merely logs. ARM fails with error when unavailable. Emergency
+    stop behavior must itself be tested while stationary/cold before motion.
+    USB reconnect/loss test WILL shut down in stop mode; plan recovery first.
+
+11. PA / LONGER-TERM ACCEPTANCE
+    Compare repeated identical PA tests against old firmware and printed PA
+    pattern. Your existing PA macro has independent issues: default 50-pass
+    Y layout exceeds Y max; use Y_STEP=2.5 for full candidate range. Explicit
+    TRAVEL_SPEED needed due its default units bug. Modern Klipper may reject
+    legacy ACCEL_TO_DECEL command. See earlier notes; no automatic PA-macro
+    rewrite included with this USB transport change.
+
+    USB firmware uses fresh-result sequence checks, but original selector is
+    heuristic. Some candidates may now be rejected instead of falsely using
+    stale values; too few valid records yields no accepted PA. Don't suppress
+    these errors simply to obtain a number. Validate stable cold/hot probing,
+    multiple load/unloads, PA runs and supervised printing before routine use.
+
+ROLLBACK
+--------
+Stop Klipper. Restore saved live config (remove usb_protocol/usb_timeout and
+new check/guard sections if absent previously). Restore drivers using recorded
+backup path:
+  bash ~/bd_pressure_usb/klipper/restore-usb.sh ~/klipper /ACTUAL/DRIVER/BACKUP
+
+If originals were symlinks, original target checkout must still exist unchanged;
+backup also contains dereferenced .content files for manual recovery.
+
+Enter sensor bootloader again with only USB power as in step 3, reidentify
+actual port, and write YOUR saved 32768-byte binary at application address:
+  ~/stm32flash-src/stm32flash -b 115200 -w /ACTUAL/sensor_before_usb_DATE.bin -v -S 0x08000000 "$PORT"
+
+Verify, power-cycle out of BOOT, reconnect Z/GND safely, start Klipper. Restore
+firmware, driver and config as matching set. Repeat no-motion QUERY_PROBE test
+before homing. Do not assume FIRMWARE_RESTART resets this external sensor.
+No rollback script automatically flashes a device.
+
+REBUILD / RETEST
+----------------
+Host tests (Python3 with pyserial, native gcc):
+  cd ~/bd_pressure_usb
+  python3 -m unittest discover -s tests -v
+
+Firmware GNU build (arm-none-eabi-gcc/newlib + make):
+  make -C firmware_src -j4
+Or specify installed toolchain path:
+  make -C firmware_src -j4 PREFIX=/path/to/toolchain/bin/arm-none-eabi-
+
+GNU Arm 13.3.Rel1 was used for supplied image. Other compiler releases can
+change image/memory usage and must be treated as new builds. Make output is
+firmware_src/build-usb/, not artifacts/. Don't confuse rebuilt and supplied
+images. GNU linker enforces flash/RAM limits; real stack high-water testing
+still required. Updated Keil project includes added files, but was NOT built
+or validated here. IAR project is not updated; use GNU build.
+
+Native sanitizer fuzz test:
+  gcc -std=c11 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -Ifirmware_src/Core/Inc tests/fuzz_parser.c tests/protocol_harness.c \
+    firmware_src/Core/Src/bdp_usb.c firmware_src/Core/Src/bdp_format.c \
+    -o /tmp/bdp-parser-fuzz
+  /tmp/bdp-parser-fuzz
+
+Reference datasheet: https://www.st.com/resource/en/datasheet/stm32c011f6.pdf
+Source base: https://github.com/markniu/bd_pressure/tree/a6c1676f4689d6e05a703f49f3bca5ebb86b8f03
