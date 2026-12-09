@@ -1,6 +1,6 @@
 # bdpressureE: USB, automatic PA and adaptive PA
 
-- **USB:** preliminarily hardware-verified on Evan's printer.
+- **USB:** preliminarily hardware-verified.
 - **Tagged PA / adaptive PA:** native tests and real Klipper virtual integration.
 - **Sensor experiments:** flow, purge, monitoring, health, force and probe tools.
 

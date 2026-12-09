@@ -26,7 +26,7 @@
 Real Klipper planning, input shaping, bed mesh and restoration execute here.
 Sensor/heater/probe signals are deterministic simulation fixtures. Firmware
 hardware I/O and actual extrusion/print quality remain physical-test items.
-USB already has preliminary hardware checks reported by Evan.
+USB already has preliminary hardware checks.
 
 ## Reproduce
 Run `experiments/setup_virtual.sh WORKSPACE`, then use that environment's Python:
