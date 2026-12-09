@@ -1,11 +1,14 @@
-# bdpressureE: USB and tagged automatic PA
+# bdpressureE: USB, automatic PA and adaptive PA
 
-USB has preliminary hardware verification on Evan's printer. Tagged PA passes
-native tests and real Klipper virtual integration; physical PA checks are next.
-See [PA_README.md](PA_README.md) for the new controller and firmware 1.1.0.
-Images are in `firmware_src/release_hex/`, with matching SHA256 files at root.
-[USB_INSTALL.txt](USB_INSTALL.txt) retains backup/installation instructions.
-The upstream overview below is retained for background.
+- **USB:** preliminarily hardware-verified on Evan's printer.
+- **Tagged PA / adaptive PA:** native tests and real Klipper virtual integration.
+- **Sensor experiments:** flow, purge, monitoring, health, force and probe tools.
+
+Start with [PA_README.md](PA_README.md) and
+[EXPERIMENTS_README.md](EXPERIMENTS_README.md). Firmware images live in
+`firmware_src/release_hex/`; use the **1.1.0 PA image** for these features.
+[USB_INSTALL.txt](USB_INSTALL.txt) retains original backup/installation steps.
+Upstream overview below is retained for background.
 
 ---
 
