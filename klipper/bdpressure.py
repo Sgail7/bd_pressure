@@ -9,6 +9,8 @@ import time
 
 from . import bus
 from . import filament_switch_sensor
+from .bdpressure_usb import USBRegisterBus
+import struct
 
 
 # --- USB Auto-detection helpers ---
@@ -153,6 +155,8 @@ class BD_Pressure_Advance:
         self.printer = config.get_printer()
         self.reactor = self.printer.get_reactor()
         self.port = config.get("port")
+        self.usb_protocol = config.getchoice('usb_protocol', {'legacy': False, '1': True}, 'legacy') if self.port == 'usb' else False
+        self.pa_sequence = None
         self.old_res=''
         # if config.get("resistance1", None) is None:
         self.thrhold = config.getint('thrhold', 4, minval=1) 
@@ -176,6 +180,17 @@ class BD_Pressure_Advance:
             self.usb = serial.Serial(self.usb_port, self._baud, timeout=0.5)
             self.usb.reset_input_buffer()
             self.usb.reset_output_buffer()
+            if self.usb_protocol:
+                # Compatibility register-bus API; no physical I2C device is created.
+                self.i2c = USBRegisterBus(self.printer, self.usb,
+                    config.getfloat('usb_timeout', 0.25, minval=0.05, maxval=1.0))
+                gcode = self.printer.lookup_object('gcode')
+                gcode.register_command(
+                    'BDP_USB_QUERY', self.cmd_USB_QUERY,
+                    desc='USB build, scaled ADC reading and transport diagnostics')
+                gcode.register_command(
+                    'BDP_USB_INIT', self.cmd_USB_INIT,
+                    desc='Recover USB sensor state and apply probe mode/threshold')
         self.PA_data = []    
         self.bd_name = config.get_name().split()[1]     
         self.gcode = self.printer.lookup_object('gcode')
@@ -194,11 +209,11 @@ class BD_Pressure_Advance:
 
     def set_probe_mode(self):
         response = ""
-        if "usb" == self.port:
+        if "usb" == self.port and not self.usb_protocol:
             self.usb.write('e;'.encode())
             self.usb.write((str(self.thrhold)+';').encode())
            # response += self.usb.readline().decode('utf-8', errors='ignore').strip()
-        elif "i2c" == self.port: 
+        elif "i2c" == self.port or self.usb_protocol:
           #  response += self.read_register('_version', 15).decode('utf-8', errors='ignore')
           #  self.gcode.respond_info("%s "%(response))
             #self.write_register('endstop_thr',6)
@@ -207,10 +222,12 @@ class BD_Pressure_Advance:
 
 
     def _handle_ready(self):
-        #self.set_probe_mode()
+        # Klipper disables reactor.pause() while running ready callbacks.
+        # USB transactions are synchronous, so never perform one here.
+        # Homing configures probe mode automatically; BDP_USB_INIT provides
+        # explicit no-motion recovery for commissioning or interrupted checks.
         self.toolhead = self.printer.lookup_object('toolhead')
-        
-         
+
     def handle_homing_move_begin(self, hmove):
         self.set_probe_mode()
        # if self.mcu_probe in hmove.get_mcu_endstops():
@@ -311,7 +328,7 @@ class BD_Pressure_Advance:
         self.PA_data=[] 
         self.last_state = 1
         response = ""
-        if "usb" == self.port:
+        if "usb" == self.port and not self.usb_protocol:
             self.usb.reset_input_buffer()
             self.usb.reset_output_buffer()
 
@@ -362,8 +379,9 @@ class BD_Pressure_Advance:
                 self.last_state=0
                 return
 
-        elif "i2c" == self.port: 
-            
+        elif "i2c" == self.port or self.usb_protocol:
+            if self.usb_protocol:
+                self.pa_sequence = struct.unpack('<I', self.read_register_address(84, 4))[0]
             #self.write_register('endstop_thr',6)
           #  toolhead.dwell(0.2)
             self.write_register('pa_probe_mode',7)
@@ -406,7 +424,7 @@ class BD_Pressure_Advance:
         buffer = bytearray()
         response = ""
        # self.gcode.respond_info("cmd_read %s"%self.bd_name)
-        if "usb" == self.port:
+        if "usb" == self.port and not self.usb_protocol:
             if self.usb.is_open:
                # self.usb.write('R;\n'.encode())
                 self.usb.timeout = 1
@@ -424,13 +442,41 @@ class BD_Pressure_Advance:
                 else:
                     self.pa_data_process(gcmd,self.old_res)
                     
-        elif "i2c" == self.port:
-            response = self.read_register('_measure_data', 32).decode('utf-8', errors='ignore').strip('\0')
+        elif "i2c" == self.port or self.usb_protocol:
+            if self.usb_protocol:
+                # Sequence / result / sequence: reject torn or repeated PA results.
+                before = struct.unpack('<I', self.read_register_address(84, 4))[0]
+                data = self.read_register('_measure_data', 32)
+                after = struct.unpack('<I', self.read_register_address(84, 4))[0]
+                if before != after or after == self.pa_sequence:
+                    self.gcode.respond_info('BDPressure: no fresh stable PA result; candidate rejected')
+                    return False
+                self.pa_sequence = after
+            else:
+                data = self.read_register('_measure_data', 32)
+            response = data.decode('utf-8', errors='ignore').strip('\0')
             self.pa_data_process(gcmd,response)
         #if self.is_debug == True:
         #    self.gcode.respond_info("bdwidth, port:%s, width:%.3f mm (%d),motion:%d" % (self.port,self.lastFilamentWidthReading,
          #                                        self.raw_width,self.lastMotionReading))          
         return True       
+
+    def cmd_USB_INIT(self, gcmd):
+        if not self.usb_protocol:
+            raise gcmd.error('BDP_USB_INIT requires usb_protocol: 1')
+        mode = self.read_register_address(48, 1)[0]
+        if mode == 7:
+            self.write_register('pa_probe_mode', 2)
+        if self.read_register_address(57, 1)[0] & 1:
+            self.i2c.i2c_write([56, 0])
+        self.set_probe_mode()
+        gcmd.respond_info('BDP_USB_INIT: probe mode active, threshold=%d' % self.thrhold)
+
+    def cmd_USB_QUERY(self, gcmd):
+        gcmd.respond_info('BDP_USB_QUERY: ' + self.i2c.query())
+
+    def read_register_address(self, addr, read_len):
+        return bytearray(self.i2c.i2c_read([addr], read_len)['response'])
 
     def read_register(self, reg_name, read_len):
         # read a single register
@@ -452,11 +498,11 @@ class BD_Pressure_Advance:
                 lambda print_time: self._set_pin(print_time, self._invert_stepper_x==True))
         self.last_state = 0     
         response = ""
-        if "usb" == self.port:
+        if "usb" == self.port and not self.usb_protocol:
             self.usb.write('e;'.encode())
             self.usb.write('D;'.encode())
            # response += self.usb.readline().decode('utf-8', errors='ignore').strip()
-        elif "i2c" == self.port: 
+        elif "i2c" == self.port or self.usb_protocol:
            # response += self.read_register('_version', 15).decode('utf-8', errors='ignore')
             #self.write_register('endstop_thr',6)
             self.write_register('pa_probe_mode',2)
@@ -466,12 +512,8 @@ class BD_Pressure_Advance:
     def cmd_stop(self, gcmd):
         
         self.stop_pa(gcmd)     
-        if len(self.PA_data)>=5: 
-            self.PA_data.pop(0)
-            self.PA_data.pop(1)
-            self.PA_data.pop(2)
-            self.PA_data.pop(3)
-            self.PA_data.pop(4)
+        if len(self.PA_data) >= 10:
+            self.PA_data = self.PA_data[5:]
            # for s_pa in self.PA_data:
            #     if s_pa[5]<0 or s_pa[4]<=0:
             #        self.PA_data.remove(s_pa)
@@ -501,7 +543,7 @@ class BD_Pressure_Advance:
             self.gcode.run_script_from_command(set_pa)
             
         else:
-            self.gcode.respond_info("No PA calibration data or number is <=5") 
+            self.gcode.respond_info("No valid PA result: need >=10 fresh records before discarding 5 warmup records")
          
     def cmd_reset_probe(self, gcmd):
         toolhead = self.printer.lookup_object('toolhead')
@@ -510,10 +552,10 @@ class BD_Pressure_Advance:
        #         lambda print_time: self._set_pin(print_time, self._invert_stepper_y==True))
             
         response = ""
-        if "usb" == self.port:
+        if "usb" == self.port and not self.usb_protocol:
             self.usb.write('N;'.encode())
             response += self.usb.readline().decode('utf-8', errors='ignore').strip()
-        elif "i2c" == self.port: 
+        elif "i2c" == self.port or self.usb_protocol:
             #response += self.read_register('reset_probe',52).decode('utf-8')   
             self.write_register('reset_probe',1)
 
