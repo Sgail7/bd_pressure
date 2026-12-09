@@ -1,10 +1,11 @@
-# Experimental USB feature branch — bdpressureE
+# bdpressureE: USB and tagged automatic PA
 
-Read **[USB_INSTALL.txt](USB_INSTALL.txt)** before use. This checkout adds custom
-firmware + Klipper USB register support. Compiled and software-tested, **not
-hardware-validated**. No safety certification. Historical firmware below is
-NOT the new image; supplied image lives in `artifacts/bdpressure-usb.hex`.
-See `TEST_REPORT.txt`, `USB_PROTOCOL.md`, and `SHA256SUMS`.
+USB has preliminary hardware verification on Evan's printer. Tagged PA passes
+native tests and real Klipper virtual integration; physical PA checks are next.
+See [PA_README.md](PA_README.md) for the new controller and firmware 1.1.0.
+Images are in `firmware_src/release_hex/`, with matching SHA256 files at root.
+[USB_INSTALL.txt](USB_INSTALL.txt) retains backup/installation instructions.
+The upstream overview below is retained for background.
 
 ---
 
