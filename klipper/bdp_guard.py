@@ -96,6 +96,8 @@ class BDPGuard:
         self.samples = config.getint('samples', 3, minval=1)
         self.interval = config.getfloat('interval', 0.02, minval=0.005)
         self.timeout = config.getfloat('timeout', 600., minval=10.)
+        self.max_errors = config.getint('max_errors', 1, minval=1)
+        self.consecutive_errors = 0
         self.armed_until = 0.
         self.sensor = self.i2c = None
         self.available = False
@@ -132,6 +134,7 @@ class BDPGuard:
         self.phase = phase
         self.peak = self.longest_run = self.run = 0
         self.reads = self.errors = 0
+        self.consecutive_errors = 0
 
     def _check_available(self):
         if self.i2c is None:
@@ -162,7 +165,7 @@ class BDPGuard:
             self.reactor.pause(self.reactor.monotonic() + 0.3)
         except Exception:
             logging.exception("bdp_guard: switching the sensor to probe mode failed")
-            return
+            raise gcmd.error('BDP_GUARD: could not establish probe mode')
         msg = ("BDP_GUARD: bd_pressure was still in PA mode (stopped "
                "calibration?), switched to probe mode")
         logging.info(msg)
@@ -181,9 +184,8 @@ class BDPGuard:
         try:
             self.i2c.i2c_write([REG_RESET_PROBE, 1])
             self.reactor.pause(self.reactor.monotonic() + 0.2)
-        except Exception:
-            logging.exception("bdp_guard: setting a new zero failed")
-        self.zeroing = False
+        finally:
+            self.zeroing = False
 
     def _stop_timer(self):
         if self.timer is not None:
@@ -208,8 +210,10 @@ class BDPGuard:
                 return eventtime + self.interval
             data = bytearray(self.i2c.i2c_read([REG_DELTA], 2)['response'])
             if len(data) != 2:
-                self.errors += 1
-                return eventtime + self.interval
+                raise ValueError('short bdpressure guard read')
+            if getattr(self.i2c, 'is_usb', False):
+                self.i2c.check_guard_freshness()
+            self.consecutive_errors = 0
             delta = data[0] | (data[1] << 8)
             if delta & 0x8000:
                 delta -= 0x10000
@@ -227,9 +231,13 @@ class BDPGuard:
                 return self.reactor.NEVER
         except Exception:
             self.errors += 1
-            if self.errors == 1:  # 50 reads/s: only the first per phase
+            self.consecutive_errors += 1
+            if self.errors == 1:
                 logging.exception("bdp_guard: read failed")
-        return eventtime + self.interval
+            if self.phase_mode == 'stop' and self.consecutive_errors >= self.max_errors:
+                self.printer.invoke_shutdown('bd_pressure guard: sensor unavailable or stale during %s' % self.phase)
+                return self.reactor.NEVER
+        return self.reactor.monotonic() + self.interval
 
     def _report(self, gcmd, prefix):
         msg = ("%s %s (%s): %d reads, peak %d, longest run >= %d: %d reads, "
@@ -244,16 +252,18 @@ class BDPGuard:
         mode = gcmd.get('MODE', self.mode).lower()
         if mode not in MODES:
             raise gcmd.error("BDP_GUARD_ARM: MODE must be log or stop")
+        if getattr(self.sensor, 'last_state', 0):
+            raise gcmd.error('BDP_GUARD: cannot arm during PA calibration')
         if self.timer is not None:
             self._report(gcmd, "BDP_GUARD")
         else:
             self.available = self._check_available()
             if not self.available:
-                gcmd.respond_info("BDP_GUARD_ARM: bd_pressure load-check "
-                                  "extension not found, guard not armed")
-                return
+                raise gcmd.error('BDP_GUARD_ARM: extension unavailable; guard NOT armed')
             self._ensure_probe_mode(gcmd)
         self._rezero()
+        if getattr(self.i2c, 'is_usb', False):
+            self.i2c.reset_guard_freshness()
         self.phase_mode = mode
         self._reset_phase(phase)
         self.armed_until = self.reactor.monotonic() + self.timeout
