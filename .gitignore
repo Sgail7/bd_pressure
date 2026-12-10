@@ -5,5 +5,7 @@ __pycache__/
 .venv/
 /release/firmware/
 /release/web/
+/release/host/
+/release/printer-payload.json
 /release/*.tar.gz
 /release/SHA256SUMS
