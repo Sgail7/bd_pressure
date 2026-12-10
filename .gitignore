@@ -1,0 +1,7 @@
+/upstream/
+/build/
+__pycache__/
+.pytest_cache/
+.venv/
+/release/firmware/
+/release/web/

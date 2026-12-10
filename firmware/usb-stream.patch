@@ -1,0 +1,320 @@
+diff --git a/firmware_src/Core/Inc/ADS1220.h b/firmware_src/Core/Inc/ADS1220.h
+index 20ce07e..d282b59 100644
+--- a/firmware_src/Core/Inc/ADS1220.h
++++ b/firmware_src/Core/Inc/ADS1220.h
+@@ -1,7 +1,7 @@
+ #ifndef _ADS1220_H_
+ #define _ADS1220_H_
+ 
+-extern unsigned char PolarFlag;
++#include <stdint.h>
+ 
+ #define RESET      0x03
+ #define START      0x08
+@@ -101,7 +101,7 @@ extern unsigned char PolarFlag;
+ #define DRDY_Mode1  0x02
+ 
+ void ADS1220_Init(unsigned char channel, unsigned char speed);
+-int GetAD(unsigned char channel, unsigned char continue_mode);
++int32_t ADS1220_ReadSigned(uint32_t *tick);
+ void ADS1220_GPIOInit(void);
+ 
+ #endif
+\ No newline at end of file
+diff --git a/firmware_src/Core/Inc/bdp_usb.h b/firmware_src/Core/Inc/bdp_usb.h
+index e7807df..c128af1 100644
+--- a/firmware_src/Core/Inc/bdp_usb.h
++++ b/firmware_src/Core/Inc/bdp_usb.h
+@@ -4,7 +4,7 @@
+ #include <stdarg.h>
+ int bdp_vformat(char *out, unsigned cap, const char *fmt, va_list args);
+ int bdp_format(char *out, unsigned cap, const char *fmt, ...);
+-#define BDP_USB_BUILD "bdp-usb-1.0.0"
++#define BDP_USB_BUILD "bdp-usb-1.1.0"
+ #define BDP_USB_MAX_DATA 32
+ /* Hardware UART: existing CH340E connection, PA11/12 remapped to PA9/10. */
+ void bdp_uart_init(void);
+diff --git a/firmware_src/Core/Src/ads1220.c b/firmware_src/Core/Src/ads1220.c
+index ceb9f59..471cd51 100644
+--- a/firmware_src/Core/Src/ads1220.c
++++ b/firmware_src/Core/Src/ads1220.c
+@@ -15,8 +15,7 @@
+ 
+ #include "main.h"
+ #include "ADS1220.h"
+-
+-unsigned char PolarFlag;
++#include "bdp_stream.h"
+ unsigned char Init_Config[4], channel0[8], channel1[8], channel2[8], channel3[8];
+ 
+ #define DIN_H HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_SET)
+@@ -59,22 +58,16 @@ char ReadOneByte(void)
+     return result;
+ }
+ 
+-long ReadData(void)
++static int32_t read_data(void)
+ {
+-    long adval;
+-    char a, b, c;
+-
++    uint8_t a, b, c;
+     CS_L;
+     WriteOneByte(RDATA);
+-    a = ReadOneByte();
+-    b = ReadOneByte();
+-    c = ReadOneByte();
+-    adval = a;
+-    adval = (adval << 8) | b;
+-    adval = (adval << 8) | c;
++    a = (uint8_t)ReadOneByte();
++    b = (uint8_t)ReadOneByte();
++    c = (uint8_t)ReadOneByte();
+     CS_H;
+-
+-    return adval;
++    return bdp_sign24(((uint32_t)a << 16) | ((uint32_t)b << 8) | c);
+ }
+ 
+ void ADReset(void)
+@@ -166,26 +159,11 @@ void ADS1220_Init(unsigned char channel, unsigned char speed)
+     ADStartConversion();
+ }
+ 
+-int GetAD(unsigned char channel, unsigned char continue_mode)
++int32_t ADS1220_ReadSigned(uint32_t *tick)
+ {
+-    int Result;
+-
+     while (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_3))
+         ;
+-    Result = ReadData();
+-
+-    if (continue_mode == 0) {
+-        ADPowerDown();
+-    }
+-
+-    if (Result & 0x800000) {
+-        PolarFlag = 1;
+-        Result = ~Result;
+-        Result = Result & 0xffffff;
+-        Result = Result + 1;
+-    } else {
+-        PolarFlag = 0;
+-    }
+-
+-    return Result;
++    /* DRDY observed low, before RDATA and legacy processing. */
++    *tick = bdp_clock_us();
++    return read_data();
+ }
+\ No newline at end of file
+diff --git a/firmware_src/Core/Src/bdp_usb.c b/firmware_src/Core/Src/bdp_usb.c
+index 5b5ebff..e3aea19 100644
+--- a/firmware_src/Core/Src/bdp_usb.c
++++ b/firmware_src/Core/Src/bdp_usb.c
+@@ -7,6 +7,9 @@
+  */
+ #include "bdp_usb.h"
+ #include <string.h>
++#ifdef BDP_ENABLE_STREAM
++#include "bdp_stream.h"
++#endif
+ 
+ static char input[24];
+ static uint8_t used, dropping, session_ready;
+@@ -86,20 +89,37 @@ static void framed(void)
+         memcpy(data, BDP_USB_BUILD, n);
+         session_ready = 1;
+         status = 0;
++#ifdef BDP_ENABLE_STREAM
++    } else if (star == 10 && len == 0) {
++        status = bdp_stream_command(input[5], (uint8_t)addr, data, &n);
++#endif
+     }
++#ifdef BDP_ENABLE_STREAM
++    if (!status) bdp_stream_lease();
++#endif
+     reply((uint16_t)id, status, data, n);
+ }
+ void bdp_usb_poll(void)
+ {
+     int c;
++#ifdef BDP_ENABLE_STREAM
++    /* Bound parsing work per ADC iteration, even on continuous RX noise. */
++    unsigned budget = 24;
++    while (budget-- && !bdp_stream_control_busy() && (c = bdp_uart_get()) != -1) {
++#else
+     while ((c = bdp_uart_get()) != -1) {
++#endif
+         if (c == -2) { used = 0; dropping = 1; continue; }
+         if (c == '@') { used = 1; input[0] = '@'; dropping = 0; continue; }
+         if (c == ';') {
+             if (!dropping && used) {
+                 input[used] = 0;
+                 if (input[0] == '@') framed();
++#ifdef BDP_ENABLE_STREAM
++                else if (!bdp_baud_fast) bdp_legacy_command(input);
++#else
+                 else bdp_legacy_command(input);
++#endif
+             }
+             used = dropping = 0;
+             continue;
+diff --git a/firmware_src/Core/Src/iousart.c b/firmware_src/Core/Src/iousart.c
+index 9d80413..74ab660 100644
+--- a/firmware_src/Core/Src/iousart.c
++++ b/firmware_src/Core/Src/iousart.c
+@@ -4,6 +4,7 @@
+  */
+ #include "main.h"
+ #include "bdp_usb.h"
++#include "bdp_stream.h"
+ 
+ #define RX_SIZE 64u
+ #define TX_SIZE 256u
+@@ -15,9 +16,48 @@ volatile uint16_t bdp_uart_errors, bdp_uart_drops;
+  * gone, but TIM14 must still advance the probe's auto-baseline scheduler. */
+ extern TIM_HandleTypeDef htim14;
+ extern volatile unsigned int tim14_n;
++static volatile uint32_t time_hi;
++uint8_t bdp_baud_fast;
+ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+ {
+     if (htim->Instance == htim14.Instance) tim14_n++;
++    if (htim->Instance == TIM3) time_hi += 0x10000u;
++}
++
++uint32_t bdp_clock_us(void)
++{
++    uint32_t key = __get_PRIMASK(), hi, lo;
++    __disable_irq();
++    hi = time_hi;
++    lo = TIM3->CNT;
++    if (TIM3->SR & TIM_SR_UIF) {
++        hi += 0x10000u;
++        lo = TIM3->CNT;
++    }
++    __set_PRIMASK(key);
++    return hi + lo;
++}
++
++int bdp_uart_idle(void) { return tx_tail == tx_head; }
++int bdp_uart_drained(void)
++{
++    return bdp_uart_idle() && (USART1->ISR & USART_ISR_TC);
++}
++
++void bdp_uart_set_baud(uint8_t fast)
++{
++    uint32_t div = fast ? 115200u : 38400u;
++    uint32_t brr = (HAL_RCC_GetPCLK1Freq() + div / 2) / div;
++    uint32_t key = __get_PRIMASK();
++    __disable_irq();
++    USART1->CR1 = 0;
++    USART1->BRR = brr;
++    USART1->RQR = USART_RQR_RXFRQ;
++    USART1->ICR = USART_ICR_ORECF | USART_ICR_FECF | USART_ICR_NECF;
++    rx_fault = 1;
++    bdp_baud_fast = fast;
++    USART1->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE_RXFNEIE;
++    __set_PRIMASK(key);
+ }
+ 
+ void bdp_uart_init(void)
+diff --git a/firmware_src/Core/Src/main.c b/firmware_src/Core/Src/main.c
+index ce5a6a5..3aaf279 100644
+--- a/firmware_src/Core/Src/main.c
++++ b/firmware_src/Core/Src/main.c
+@@ -33,6 +33,7 @@
+ #include <stddef.h>
+ #include "pa.h"
+ #include "ADS1220.h"
++#include "bdp_stream.h"
+ /* USER CODE END Includes */
+ 
+ /* Private typedef -----------------------------------------------------------*/
+@@ -662,6 +663,13 @@ void Pressure_advance(void)
+ 
+ }
+ 
++uint8_t bdp_stream_mode_flags(void)
++{
++    return (end_z ? 1 : 0) | (R_CMD.chk_state & 1 ? 2 : 0)
++        | (R_CMD.status_clk != ENDSTOP_OSR ? 4 : 0)
++        | (R_CMD.out_data_mode == 1 ? 8 : 0);
++}
++
+ /* No application code writes flash or boot option bytes. */
+ /* USER CODE END 0 */
+ 
+@@ -673,6 +681,8 @@ int main(void)
+ {
+     /* USER CODE BEGIN 1 */
+     int tempA;
++    int32_t counts;
++    uint32_t acquisition_tick;
+     uint8_t reset_cause;
+ 
+     /* USER CODE END 1 */
+@@ -703,6 +713,8 @@ int main(void)
+     /* USER CODE BEGIN 2 */
+     HAL_TIM_Base_Start_IT(&htim1);
+     HAL_TIM_Base_Start_IT(&htim14);
++    __HAL_TIM_CLEAR_FLAG(&htim3, TIM_FLAG_UPDATE);
++    HAL_TIM_Base_Start_IT(&htim3);
+     re_index=0;
+     re_end=0;
+     offset=0;
+@@ -740,10 +752,8 @@ int main(void)
+         put_u16(R_CMD.diag_i2c_errs, i2c_errs);
+         put_u16(R_CMD.diag_uptime, HAL_GetTick() / 1000);
+ 
+-        tempA = GetAD(4,1);
+-        if(PolarFlag==R_CMD.invert_data)
+-            tempA=-tempA;
+-        tempA=tempA/1000   + 6000;
++        counts = ADS1220_ReadSigned(&acquisition_tick);
++        tempA = bdp_legacy_scale(counts, R_CMD.invert_data);
+ 
+         bdp_last_raw = tempA;
+         bdp_sample_seq++;
+@@ -761,6 +771,7 @@ int main(void)
+             Pressure_advance();
+         else
+             process_triggered();
++        bdp_stream_sample(acquisition_tick, counts);
+         bdp_usb_poll();
+         if(R_CMD.set_normal==1||normal_z==0)
+         {
+@@ -780,7 +791,7 @@ int main(void)
+                 USART2_printf("Endstop mode\n");
+             }
+         }
+-
++        bdp_stream_service();
+ 
+         /* USER CODE END WHILE */
+ 
+@@ -936,7 +947,7 @@ static void MX_TIM3_Init(void)
+     htim3.Instance = TIM3;
+     htim3.Init.Prescaler = 48-1;
+     htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
+-    htim3.Init.Period = IO_USART_SENDDELAY_TIME;
++    htim3.Init.Period = 0xffff; /* free-running 1 MHz acquisition clock */
+     htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+     htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+     if (HAL_TIM_Base_Init(&htim3) != HAL_OK)
+diff --git a/firmware_src/Makefile b/firmware_src/Makefile
+index a8936eb..f1c32b1 100644
+--- a/firmware_src/Makefile
++++ b/firmware_src/Makefile
+@@ -5,7 +5,7 @@ OBJCOPY := $(PREFIX)objcopy
+ SIZE := $(PREFIX)size
+ BUILD := build-usb
+ CPU := -mcpu=cortex-m0plus -mthumb
+-CPPFLAGS := -DUSE_HAL_DRIVER -DSTM32C011xx -ICore/Inc \
++CPPFLAGS := -DUSE_HAL_DRIVER -DSTM32C011xx -DBDP_ENABLE_STREAM -ICore/Inc \
+  -IDrivers/STM32C0xx_HAL_Driver/Inc -IDrivers/CMSIS/Include \
+  -IDrivers/CMSIS/Device/ST/STM32C0xx/Include
+ CFLAGS := $(CPU) -std=gnu11 -Os -g3 -funsigned-char -ffunction-sections \
