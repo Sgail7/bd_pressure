@@ -35,6 +35,8 @@ Inspect the actual service and paths; commands below assume standard Pi OS/KIAUH
 
 ```sh
 systemctl show klipper.service -p User -p ExecStart -p FragmentPath
+python3 --version
+"$HOME/klippy-env/bin/python" --version
 ls -ld "$HOME/klipper" "$HOME/klippy-env" "$HOME/printer_data/config"
 ls -l /dev/serial/by-path/
 ```
@@ -62,15 +64,15 @@ Example if paths differ (use the **same flags** for `install`):
   --web-dir "$HOME/bdpe-web"
 ```
 
-`preflight` is safe while Klipper runs and does not open serial. It checks firmware file hashes, packaged files, Python ≥3.10 plus `pyserial`/`numpy` **in Klipper’s venv**, and whether the pinned `load_cell.py` interface and existing extras match supported bytes. **If `load_cell.py` or an existing extra is not recognized, stop before flashing.** Do not force it, delete existing drivers, or switch Klipper versions mid-install. Record `git -C "$HOME/klipper" rev-parse HEAD` and the error for compatibility review.
+`preflight` is safe while Klipper runs and does not open serial. It checks firmware file hashes, packaged files, Python **3.9 or newer** plus `pyserial`, `numpy`, and `scipy` **in Klipper’s venv**, and whether the pinned `load_cell.py` interface and existing extras match supported bytes. Raspberry Pi OS Bullseye's 3.9.x does not require a Python upgrade. If you see `Python 3.10+ is required.`, verify and re-extract the updated archive into a new directory; that message is from an older installer. **If `load_cell.py` or an existing extra is not recognized, stop before flashing.** Do not force it, delete existing drivers, or switch Klipper versions mid-install. Record `git -C "$HOME/klipper" rev-parse HEAD` and the error for compatibility review.
 
 If preflight reports missing Python packages, use the actual Klipper interpreter from step 2. The following is an explicit manual dependency install; only do it with Klipper stopped after step 4, then repeat preflight **before flashing**:
 
 ```sh
-"$HOME/klippy-env/bin/python" -m pip install pyserial numpy
+"$HOME/klippy-env/bin/python" -m pip install 'pyserial==3.4' numpy scipy
 ```
 
-If pip cannot find a usable NumPy wheel for your Pi OS/Python, resolve that first. Don’t install into the system interpreter or upgrade unrelated Klipper packages to bypass a preflight error.
+Keep your existing pyserial if preflight accepts it; `3.4` is the pin used by the tested Klipper checkout. SciPy is required for KAPAT’s analysis. If pip cannot find a usable NumPy or SciPy wheel for your Pi OS/Python, resolve that first. Don’t install into the system interpreter, replace the system Python, or upgrade unrelated Klipper packages to bypass a preflight error.
 
 ## 4. Save known-good state, then stop Klipper manually
 

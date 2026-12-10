@@ -35,6 +35,10 @@ Command `pytest -q -rx tests`: **20 passed, 1 expected failure** after the Pi in
 - End-to-end reference PA `0.040 s`: one clean run grid composite `0.0343 s` (integral fit `0.0421 s`), midpoint bisection `0.0423 s`, secant `0.0418 s`. End-to-end acceptance checks grid composite within 0.012 s, midpoint/secant and integral within 0.004 s. Different fits are intentionally not conflated.
 - Held-out 32-case numeric first-order model varies τ, gain, noise, ripple, drift, sample rate/phase, quantization, timestamp skew. Unmodified integral-area fitter: bias **+0.00154 s**, RMS **0.00201 s**, P95 abs **0.00374 s**, max abs **0.00424 s** across modes. This meets one 0.005 s search step, not a stricter half-step P95. Bias can arise from sub-sample transition alignment and window discretization; no estimator retuning or claim of practical PA accuracy made. Real captures must be compared to conventional print calibration.
 
+## Python 3.9 Pi installer follow-up
+
+The original launcher required Python 3.10 unnecessarily. The pinned KAPAT uses postponed annotations and avoids `dataclass(slots=True)`. Updated preflight accepts 3.9 and checks the actual SciPy signal imports, NumPy, and pyserial in Klipper's interpreter. On desktop CPython 3.9.25 with pyserial 3.4, NumPy 2.0.2, and SciPy 1.13.1: extracted-bundle install/rollback tests and all eight upstream KAPAT tests passed. Real Klippy running under that interpreter, native load cell and synthetic reference `K=0.040 s` completed a report-only secant sweep at `K=0.04129 s`. This is not a hardware or Raspberry Pi OS wheel test.
+
 ## Release boundaries
 
 - No physical serial/firmware validation, 230400 support, 660 SPS setting, native load-cell probe, Fluidd fork/cards, independent control-loop use, or frontend NPZ acquisition. Existing KAPAT raw captures are NPZ; standalone CLI exports CSV/NPZ. Forced extra UI/history or complex multi-point calibration not needed for core release.

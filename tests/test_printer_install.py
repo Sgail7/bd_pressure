@@ -60,7 +60,8 @@ esac
                 '--web-dir', str(www), *flags]
         return subprocess.run(args, cwd=tmp_path, check=check, env=env, capture_output=True, text=True)
 
-    assert 'Preflight passed' in run('preflight', active='active').stdout
+    first_check = run('preflight', active='active').stdout
+    assert 'Preflight passed' in first_check and '| SciPy:' in first_check
     assert run('install', loaded='not-found', check=False).returncode == 1
     assert 'stop klipper-test.service yourself' in run('install', active='active', check=False).stderr
     assert not (checkout / '.bdpe-integration.json').exists()
@@ -94,3 +95,9 @@ esac
     assert (www / 'bdpressure/index.html').is_file()
     assert 'Pre-install files restored' in run('rollback').stdout
     assert prior_kapat.read_text() == 'existing KAPAT UI'
+
+    # A usable Klipper venv can supply the installer interpreter too.
+    sys_python = fake / 'python3'
+    sys_python.write_text('#!/bin/sh\nexit 1\n')
+    sys_python.chmod(0o755)
+    assert 'Preflight passed' in run('preflight', '--no-web').stdout
