@@ -1,6 +1,6 @@
 # Install on the Raspberry Pi
 
-Use the updated `bdpressureE-1.1.0-local.tar.gz`. It contains prebuilt Klipper modules, both web apps, the firmware, and `scripts/install-printer.sh`. **No build tools, Node.js, upstream clones, or Git access are needed on the Pi.** The script does not install Python dependencies, flash the sensor, edit any configuration, or stop/start services. You do those steps explicitly at the checkpoints below.
+Use the updated `bdpressureE-1.1.0-local.tar.gz`. It contains prebuilt Klipper modules, both web apps, the firmware, and `scripts/install-printer.sh`. **No build tools, Node.js, upstream clones, or Git access are needed on the Pi.** `install` adds missing Python packages to the selected Klipper virtualenv without upgrading existing dependencies. It uses binary wheels from pip or an optional local wheelhouse. The script does not flash the sensor, edit any configuration, or stop/start services.
 
 Start with **400 SPS / 38400 baud**. Keep the physical Z trigger, current wiring, known-good Z offset, and existing threshold. Do not commission during a print. Read the [hardware safety checklist](COMMISSIONING.md) before touching wires, firmware, or the printer.
 
@@ -66,15 +66,9 @@ Example if paths differ (use the **same flags** for `install`):
 
 `preflight` is safe while Klipper runs and does not open serial. It checks firmware file hashes, packaged files, Python **3.9 or newer** plus `pyserial`, `numpy`, and `scipy` **in Klipper’s venv**, and whether the pinned `load_cell.py` interface and existing extras match supported bytes. Raspberry Pi OS Bullseye's 3.9.x does not require a Python upgrade. If you see `Python 3.10+ is required.`, verify and re-extract the updated archive into a new directory; that message is from an older installer. **If `load_cell.py` or an existing extra is not recognized, stop before flashing.** Do not force it, delete existing drivers, or switch Klipper versions mid-install. Record `git -C "$HOME/klipper" rev-parse HEAD` and the error for compatibility review.
 
-If preflight reports missing Python packages, use the actual Klipper interpreter from step 2. The following is an explicit manual dependency install; only do it with Klipper stopped after step 4, then repeat preflight **before flashing**:
+If preflight lists missing Python packages, that is informational. `install` will add them automatically in step 4 and leave working versions alone. Missing packages require access to your configured pip index, or pass `--wheelhouse /path/to/wheels` for offline install (wheels must match the Pi CPU and Klipper’s Python). If pip cannot find compatible wheels, stop before flashing; the script will not substitute source builds or upgrade installed dependencies.
 
-```sh
-"$HOME/klippy-env/bin/python" -m pip install 'pyserial==3.4' numpy scipy
-```
-
-Keep your existing pyserial if preflight accepts it; `3.4` is the pin used by the tested Klipper checkout. SciPy is required for KAPAT’s analysis. If pip cannot find a usable NumPy or SciPy wheel for your Pi OS/Python, resolve that first. Don’t install into the system interpreter, replace the system Python, or upgrade unrelated Klipper packages to bypass a preflight error.
-
-## 4. Save known-good state, then stop Klipper manually
+## 4. Save known-good state, stop Klipper, and install files
 
 Finish or cancel all printer work safely. With the stable setup, record the working serial path, probe and load-check behavior, `thrhold`, Z offset, and your known-good PA. Copy your active config and note the existing Klipper revision. If config uses includes or symlinks outside its directory, back up the referenced files too. Adjust `CONFIG_DIR` for your instance:
 
@@ -89,7 +83,14 @@ sudo systemctl stop klipper.service
 systemctl is-active klipper.service   # expect inactive; exit status is nonzero when inactive
 ```
 
-Leave Moonraker/Fluidd alone for now. The script refuses install or rollback unless the chosen Klipper service is **inactive**. Check that you selected the service actually using this checkout and tty; stop other tools that access the sensor. Clone-based/source installs still use the lower-level installer and do not provide this service check by default.
+Leave Moonraker/Fluidd alone for now. The script refuses install or rollback unless the chosen Klipper service is **inactive**. Check that you selected the service actually using this checkout and tty; stop other tools that access the sensor. Then install:
+
+```sh
+cd "$BDPE_DIR"
+./scripts/install-printer.sh install
+```
+
+Use the same custom flags as at preflight. Optional `--no-web` installs Klipper extras only; `--no-kapat-web` stages `/bdpressure/` only. The installer checks compatibility, installs missing dependencies into the selected virtualenv, and then installs host files. If dependency setup fails, no Klipper files are replaced. Keep the backup manifest at `<klipper-dir>/.bdpe-integration.json`. Re-running with the same settings is safe.
 
 ## 5. Back up and commission the sensor — no motion
 
@@ -110,16 +111,9 @@ Follow [commissioning stages 1–5 and the manual STM32 bootloader procedure](CO
 
    Expect build `bdp-usb-1.1.0`, protocol 1, UART 38400, ADC registers `0e b4 10 00`, gain 128, and usable signed counts without rails, recurring loss or rising errors. Without a stable stream or legacy readings, stop; do not try homing. This bench tool must never share the port with Klipper.
 
-## 6. Install files, test the existing physical probe, then enable the load cell
+## 6. Test the existing physical probe, then enable the load cell
 
-While Klipper is stopped:
-
-```sh
-cd "$BDPE_DIR"
-./scripts/install-printer.sh install
-```
-
-Use the same custom flags as at preflight. Optional `--no-web` installs Klipper extras only; `--no-kapat-web` stages `/bdpressure/` only. Files are backed up under `<klipper-dir>/.bdpe-integration.json`; **keep this manifest**. Re-running with the same settings is safe. An already-installed rollback manifest must be reconciled with the existing deployment; do not delete it to force an update.
+Keep the backup manifest; do not delete it to force an update.
 
 1. Edit the **existing** `[bdpressure NAME]` section only if needed to match the working baseline: `port: usb`, correct `serial:`, `usb_protocol: 1`, `baud: 38400`. **Do not change your known-good `thrhold`, probe pin, offsets, or guard/load-check settings.** Do not duplicate the sensor section. Power off and restore original Z/GND wiring before starting Klipper.
 2. Start Klipper manually (`sudo systemctl start klipper.service`). **Before adding `[load_cell]`**, verify probe behavior with no axis motion as described in [commissioning stages 6–7](COMMISSIONING.md). With guard unarmed and no active load check, `BDP_USB_INIT`, `BDP_USB_QUERY`, `BDP_CHECK_QUERY` (if configured), and `QUERY_PROBE` are useful. On a cold, stationary nozzle, gently apply/release force as directed by the checklist. Stop if trigger/release or baseline deviates. If something fails, do not enable streaming or home to test it.
@@ -158,7 +152,7 @@ cd "$BDPE_DIR"
 # Or pass the same custom --klipper-dir and --klipper-service used for install.
 ```
 
-The script restores original files/symlinks and refuses to overwrite modified-after-install files. Reverting software does not restore sensor flash. If needed, use your verified original sensor backup and the [ROM bootloader rollback procedure](COMMISSIONING.md#manual-stm32c011-bootloader-commands). Confirm the original setup again with no motion before supervised probing. Use rollback, verify your old files, then preflight the next bundle for upgrades; do not extract over the existing installation.
+The script restores original files/symlinks and refuses to overwrite modified-after-install files. Rollback does not remove Python dependencies or restore sensor flash. If needed, use your verified original sensor backup and the [ROM bootloader rollback procedure](COMMISSIONING.md#manual-stm32c011-bootloader-commands). Confirm the original setup again with no motion before supervised probing. Use rollback, verify your old files, then preflight the next bundle for upgrades; do not extract over the existing installation.
 
 To copy your checks or captures back to your computer (run locally with the **actual Pi path** from step 4):
 

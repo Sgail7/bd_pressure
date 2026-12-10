@@ -5,10 +5,24 @@ import shutil
 import subprocess
 import tarfile
 import sys
+from zipfile import ZipFile
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def make_test_wheel(wheelhouse, name, version, modules):
+    info = f'{name}-{version}.dist-info'
+    contents = {
+        **modules,
+        f'{info}/METADATA': f'Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n',
+        f'{info}/WHEEL': 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
+    }
+    contents[f'{info}/RECORD'] = '\n'.join(f'{path},,' for path in (*contents, f'{info}/RECORD')) + '\n'
+    with ZipFile(wheelhouse / f'{name}-{version}-py3-none-any.whl', 'w') as wheel:
+        for path, data in contents.items():
+            wheel.writestr(path, data)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason='printer installer deliberately rejects sudo/root')
@@ -53,10 +67,10 @@ esac
         cmd.write_text('#!/bin/sh\necho unexpected-development-tool-use >&2\nexit 99\n')
         cmd.chmod(0o755)
 
-    def run(action, *flags, active='inactive', loaded='loaded', check=True):
+    def run(action, *flags, active='inactive', loaded='loaded', check=True, python=sys.executable):
         env = dict(os.environ, PATH=f'{fake}:{os.environ["PATH"]}', TEST_ACTIVE=active, TEST_LOAD=loaded)
         args = [str(bundle / 'scripts/install-printer.sh'), action, '--klipper-dir', str(checkout),
-                '--klipper-python', sys.executable, '--klipper-service', 'klipper-test.service',
+                '--klipper-python', str(python), '--klipper-service', 'klipper-test.service',
                 '--web-dir', str(www), *flags]
         return subprocess.run(args, cwd=tmp_path, check=check, env=env, capture_output=True, text=True)
 
@@ -101,3 +115,24 @@ esac
     sys_python.write_text('#!/bin/sh\nexit 1\n')
     sys_python.chmod(0o755)
     assert 'Preflight passed' in run('preflight', '--no-web').stdout
+
+    # Real pip, real empty venv, disposable stub wheels: no internet required.
+    pyenv = tmp_path / 'fresh-env'
+    subprocess.run([sys.executable, '-m', 'venv', str(pyenv)], check=True)
+    python = pyenv / 'bin/python'
+    wheelhouse = tmp_path / 'wheels'
+    wheelhouse.mkdir()
+    options = ('--no-web', '--wheelhouse', str(wheelhouse))
+    plan = run('preflight', *options, python=python, active='active').stdout
+    assert 'Missing Klipper dependencies: pyserial==3.4, numpy, scipy' in plan
+    assert not (checkout / '.bdpe-integration.json').exists()
+    assert 'Could not install Klipper dependencies' in run('install', *options, python=python, check=False).stderr
+    assert not (checkout / '.bdpe-integration.json').exists()
+    make_test_wheel(wheelhouse, 'pyserial', '3.4', {'serial/__init__.py': "VERSION = '3.4'\nclass Serial: pass\n"})
+    make_test_wheel(wheelhouse, 'numpy', '1.26.4', {'numpy/__init__.py': "__version__ = '1.26.4'\n"})
+    make_test_wheel(wheelhouse, 'scipy', '1.13.1', {'scipy/__init__.py': "__version__ = '1.13.1'\n",
+                                                 'scipy/signal.py': 'correlate = correlation_lags = detrend = None\n'})
+    installed = run('install', *options, python=python).stdout
+    assert '| SciPy: 1.13.1' in installed and 'Installed' in installed
+    assert 'Missing Klipper dependencies' not in run('preflight', *options, python=python).stdout
+    assert 'Pre-install files restored' in run('rollback', python=python).stdout

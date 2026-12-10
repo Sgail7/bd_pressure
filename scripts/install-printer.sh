@@ -11,6 +11,7 @@ usage() {
       '  --web-dir DIR           default: ~/bdpe-web' \
       '  --no-web                skip both frontend directories' \
       '  --no-kapat-web          stage only the diagnostics frontend' \
+      '  --wheelhouse DIR        install missing Python packages from local wheels only' \
       'Run as your normal printer user, not with sudo.' \
       'This installer never flashes firmware, edits configuration, or changes service state.'
 }
@@ -26,15 +27,17 @@ klipper_python=$HOME/klippy-env/bin/python
 service=klipper.service
 web=$HOME/bdpe-web
 no_kapat=false
+dep_args=()
 while (($#)); do
     case $1 in
-        --klipper-dir|--klipper-python|--klipper-service|--web-dir)
+        --klipper-dir|--klipper-python|--klipper-service|--web-dir|--wheelhouse)
             (( $# >= 2 )) && [[ -n $2 && $2 != --* ]] || fail "Missing value for $1"
             case $1 in
                 --klipper-dir) klipper=$2 ;;
                 --klipper-python) klipper_python=$2 ;;
                 --klipper-service) service=$2 ;;
                 --web-dir) web=$2 ;;
+                --wheelhouse) dep_args=(--wheelhouse "$2") ;;
             esac
             shift 2 ;;
         --no-web) web=; shift ;;
@@ -72,21 +75,15 @@ if [[ $mode == rollback || $mode == uninstall ]]; then
     exec "$installer_python" -B "$root/scripts/install.py" rollback "${args[@]}"
 fi
 [[ -x $klipper_python ]] || fail "No Klipper Python at $klipper_python. Check --klipper-python."
-"$klipper_python" -B - <<'PY' || fail 'Klipper environment check failed. See Python dependency steps in docs/PRINTER-INSTALL.md.'
-import sys
-if sys.version_info < (3, 9):
-    sys.exit('Klipper Python 3.9+ required; found ' + sys.version.split()[0])
-import numpy
-import scipy
-import serial
-from scipy.signal import correlate, correlation_lags, detrend
-from serial import Serial
-print('Klipper Python:', sys.version.split()[0], sys.executable,
-      '| pyserial:', serial.VERSION, '| NumPy:', numpy.__version__, '| SciPy:', scipy.__version__)
-PY
 [[ -s $root/release/printer-payload.json ]] || fail 'Packaged host files missing. Extract the updated local release bundle (or run scripts/package-release.sh on the development machine).'
 (cd "$root/release/firmware" && sha256sum -c SHA256SUMS) || fail 'Firmware bundle checksum failed. Re-transfer the release.'
 [[ -z $web ]] || args+=(--web-dir "$web")
 [[ $no_kapat == false ]] || args+=(--no-kapat-web)
-[[ $mode != preflight ]] || args+=(--dry-run)
+"$installer_python" -B "$root/scripts/install.py" install --release-payload --dry-run "${args[@]}"
+if [[ $mode == preflight ]]; then
+    exec "$klipper_python" -B "$root/scripts/printer-deps.py" check "${dep_args[@]}"
+fi
+"$klipper_python" -B "$root/scripts/printer-deps.py" install "${dep_args[@]}"
+active=$(systemctl show --property=ActiveState --value -- "$service") || fail "Cannot confirm $service is still inactive."
+[[ $active == inactive ]] || fail "$service was started during setup. Klipper files were not changed."
 exec "$installer_python" -B "$root/scripts/install.py" install --release-payload "${args[@]}"
