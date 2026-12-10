@@ -72,6 +72,7 @@ def test_native_klipper_kapat_and_quality(tmp_path):
         assert query(v, 'load_cell')['counts_per_gram'] == pytest.approx(200., abs=.5)
         assert query(v, 'configfile')['save_config_pending']
 
+        assert v.gcode('G91\nM82') == 'ok'
         for mode, tolerance in [('GRID', .012), ('BISECT', .004), ('BISECT_SECANT', .004)]:
             assert v.gcode(f'{SWEEP} MODE={mode}') == 'ok'
             last = query(v, 'kapat')['last']
@@ -80,6 +81,8 @@ def test_native_klipper_kapat_and_quality(tmp_path):
             assert last['quality']['integral_bracketed']
             assert last['quality']['min_robust_snr'] > 20.
             assert not last['applied'] and query(v, 'extruder')['pressure_advance'] == .013
+            assert query(v, 'gcode_move')['absolute_extrude']
+            assert not query(v, 'gcode_move')['absolute_coordinates']
             cap = v.path / 'printer_data/kapat/captures' / (last['capture_id'] + '.npz')
             with np.load(cap) as data:
                 # Bisection stitches windows and preserves acquisition time within each window.

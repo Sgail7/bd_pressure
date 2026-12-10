@@ -45,6 +45,7 @@ def test_built_live_calibration_kapat_and_disconnect(tmp_path):
         page.get_by_role('link', name='Diagnostics', exact=True).click()
         expect(page.locator('#diag')).to_contain_text('128×')
         expect(page.locator('#diag')).to_contain_text('bdp-usb-1.1.0')
+        page.wait_for_function("Number(document.querySelector('#spectrum').dataset.points) >= 32")
         page.screenshot(path=shots / 'diagnostics-dark.png', full_page=True)
         page.get_by_role('link', name='Calibration', exact=True).click()
         page.get_by_role('button', name='Temporary tare').click()

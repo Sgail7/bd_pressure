@@ -88,6 +88,8 @@ class BDPressureADC:
                         self.bus.transaction(self.io.set_baud, self.baud)
                     if not self.guard_pending:
                         self.bus.transaction(self.io.request, 'S', RATES[self.rate])
+                        self.acq.started_at = self.reactor.monotonic()
+                        self.acq.last_packet = None
                         self.streaming = True
             elif self.streaming and eventtime >= self.next_sync:
                 self.next_sync = eventtime + .271

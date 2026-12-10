@@ -24,6 +24,8 @@ def test_install_repeated_rollback_and_changed_user_file(tmp_path):
         return subprocess.run(args, check=ok, capture_output=True, text=True)
 
     options = ('--web-dir', str(fluidd))
+    assert 'Nothing was modified' in run('install', *options, '--dry-run').stdout
+    assert not (extras / 'bdpressure_adc.py').exists()
     run('install', *options)
     assert 'bdpressure_adc' in (extras / 'load_cell.py').read_text()
     assert (fluidd / 'bdpressure/index.html').is_file()

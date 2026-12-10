@@ -24,4 +24,11 @@ mkdir -p release/firmware
 for ext in elf bin hex; do
     cp "build/firmware/firmware_src/build-usb/bdpressure-usb.$ext" "release/firmware/bdpressureE-usb-1.1.0.$ext"
 done
-(cd release/firmware && sha256sum bdpressureE-usb-1.1.0.* > SHA256SUMS)
+cp build/firmware/firmware_src/build-usb/bdpressure-usb.map release/firmware/bdpressureE-usb-1.1.0.map
+cp build/firmware-baseline/firmware_src/release_hex/BDpressureE_usb_1.0.0.hex release/firmware/BDpressureE_usb_1.0.0-pinned-upstream.hex
+grep -E 'warning:' build/firmware.log > release/firmware/COMPILER_WARNINGS.txt || :
+grep -A2 '^Memory region' build/firmware.log > release/firmware/MEMORY.txt
+find build/firmware/firmware_src/build-usb -name '*.su' -exec awk '$2 > 0' {} + \
+    | sort -nr -k2 > release/firmware/STACK_USAGE.txt
+arm-none-eabi-gcc --version > release/firmware/TOOLCHAIN.txt
+(cd release/firmware && sha256sum ./*.hex ./*.elf ./*.bin ./*.map > SHA256SUMS)

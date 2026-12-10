@@ -1,0 +1,2 @@
+#1927320	DONE   cov: 320 ft: 1785 corp: 425/28Kb lim: 512 exec/s: 53536 rss: 464Mb
+Done 1927320 runs in 36 second(s)

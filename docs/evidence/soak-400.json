@@ -1,0 +1,20 @@
+{
+  "rate": 400,
+  "seconds": 180.01802459400005,
+  "rows": 72088,
+  "sample_delivery_rate": 400.4487892953063,
+  "peak_queue": 16,
+  "peak_rss_kib": 34068,
+  "desktop_sim_and_transport_cpu_percent": 3.9913430420119593,
+  "errors": 1,
+  "overflows": 0,
+  "last_fault": "firmware reported ADC timing gap",
+  "firmware_drops": 0,
+  "adc_gaps": 1,
+  "drift_ppm": 1237.9925438785745,
+  "clock_mean_bias_ms": 0.09456456182962762,
+  "clock_rms_ms": 0.1459171216166079,
+  "clock_p95_abs_ms": 0.2851849125640626,
+  "clock_max_abs_ms": 0.6981624845820988,
+  "latest_sample_p95_age_ms": 29.943966176347196
+}

@@ -190,6 +190,7 @@ for (const button of document.querySelectorAll('[data-command]')) {
 function draw(id, values, title, loX, hiX, bars = false) {
   const el = $(id), w = el.clientWidth, h = el.clientHeight;
   if (!w || !h) return;
+  el.dataset.points = String(values.length);
   const scale = Math.min(devicePixelRatio || 1, 2);
   if (el.width !== Math.round(w * scale) || el.height !== Math.round(h * scale)) {
     el.width = Math.round(w * scale); el.height = Math.round(h * scale);

@@ -12,7 +12,25 @@
  
          self._load_cell = None
          self._last = {}
-@@ -282,11 +285,43 @@
+@@ -237,6 +240,8 @@
+         if not all(a in homed for a in 'xyz'):
+             self._set_busy('homing', 30.)
+             self.gcode.run_script_from_command("G28")
++        if self._cancel_requested:
++            raise gcmd.error('kapat: sweep cancelled by user')
+         calib_x, calib_y, calib_z = self._read_calib_position()
+         self._set_busy('moving', 5.)
+         # Force absolute mode first -- the machine's modal gcode state
+@@ -249,6 +254,8 @@
+         self.gcode.run_script_from_command("G90")
+         self.gcode.run_script_from_command(
+             "G1 X%.3f Y%.3f Z%.3f F3000" % (calib_x, calib_y, calib_z))
++        if self._cancel_requested:
++            raise gcmd.error('kapat: sweep cancelled by user')
+         if target_temp is not None:
+             extruder = toolhead.get_extruder()
+             cur_temp = extruder.get_status(
+@@ -282,11 +289,55 @@
          "converging in fewer probes on a roughly-linear integral_area "
          "vs K curve).")
  
@@ -47,6 +65,18 @@
 +        return t, self.counts_polarity * (counts - tares)
 +
      def cmd_KAPAT_SWEEP(self, gcmd):
++        self._cancel_requested = False
++        self.gcode.run_script_from_command('SAVE_GCODE_STATE NAME=_bdpe_kapat')
++        try:
++            self._sweep(gcmd)
++        finally:
++            self._clear_busy()
++            try:
++                self.gcode.run_script_from_command('RESTORE_GCODE_STATE NAME=_bdpe_kapat MOVE=0')
++            except Exception:
++                logging.exception('kapat: failed to restore modal G-code state')
++
++    def _sweep(self, gcmd):
          import gc
          import numpy as np
  
@@ -56,16 +86,19 @@
          toolhead = self.printer.lookup_object('toolhead')
  
          # TARGET_TEMP is optional and new -- only the web UIs pass it
-@@ -315,6 +350,8 @@
+@@ -314,7 +365,11 @@
+             # validation passes, so clearing here costs nothing on the
              # success path.
              self._clear_busy()
++        if self._cancel_requested:
++            raise gcmd.error('kapat: sweep cancelled by user')
          self._check_extrude_temp(gcmd)
 +        self._check_capture_ready(lc, gcmd)
 +        tare = lc.get_tare_counts()
  
          mode = gcmd.get('MODE', 'GRID').strip().upper()
          if mode not in ('GRID', 'BISECT', 'BISECT_SECANT'):
-@@ -355,6 +392,8 @@
+@@ -355,6 +410,8 @@
          ks = []
          k = kstart
          while k <= kend + 1e-9:
@@ -74,7 +107,15 @@
              ks.append(round(k, 6))
              k += kstep
  
-@@ -447,6 +486,7 @@
+@@ -406,7 +463,6 @@
+                     "G1 E%.4f F%.0f" % (e_amt, (e_amt / dur) * 60.))
+ 
+         gc.collect()
+-        self._cancel_requested = False
+         if mode in ('BISECT', 'BISECT_SECANT') and len(ks) >= 3:
+             # Bisection only ever visits ~log2(N)+2 of the N grid points --
+             # a much better ETA estimate than the full-grid figure below,
+@@ -447,6 +503,7 @@
          def _run_single_k(kv, is_first):
              if self._cancel_requested:
                  raise gcmd.error("kapat: sweep cancelled by user")
@@ -82,7 +123,7 @@
              self._set_pa(kv)
              t_k0 = toolhead.get_last_move_time()
              rising, falling = [], []
-@@ -482,11 +522,9 @@
+@@ -482,11 +539,9 @@
              if e:
                  err_count_total += e[0]
                  overflow_count_total += e[1]
@@ -97,7 +138,7 @@
              rising_local = [r - real_t0 for r in rising]
              falling_local = [f - real_t0 for f in falling]
              t_k1_local = t_k1 - real_t0
-@@ -587,12 +625,9 @@
+@@ -587,12 +642,9 @@
                      logging.exception("kapat: failed to restore accel")
  
          if mode == 'GRID':
@@ -113,7 +154,7 @@
              windows_rel = [(a - t0, b - t0) for a, b in windows]
              transitions_rel = [([r - t0 for r in rs], [f - t0 for f in fs])
                                  for rs, fs in transitions]
-@@ -613,6 +648,24 @@
+@@ -613,6 +665,24 @@
              slow_v=vfr_low, fast_v=vfr,
              slow_half_s=tslow, fast_half_s=tfast, cycle_period_s=period)
  
@@ -138,7 +179,15 @@
          # cycle_windows: per-K list of (t_start, t_rise, t_fall, t_end)
          # 4-tuples, one per low->high->low cycle -- built directly from
          # the same rising/falling print-times recorded above via
-@@ -657,7 +710,8 @@
+@@ -652,12 +722,16 @@
+             capture_k_opt = (result.integral_fit.k_opt
+                               if bisect_true and result.integral_fit
+                               else bd_result.composite_k_opt)
++            if (capture_k_opt is None or not math.isfinite(capture_k_opt)
++                    or not ks_final[0] <= capture_k_opt <= ks_final[-1]):
++                capture_k_opt = None
+             capture_id = self._save_capture(t_rel, force, cycle_windows,
+                                              bd_result.per_k, {
                  'vfr': vfr, 'vfr_low': vfr_low, 'tslow': tslow,
                  'tfast': tfast, 'cycles': cycles, 'ks': ks_final,
                  'kstep': kstep, 'wobble': wobble, 'wobble_axis': wobble_axis,
@@ -148,7 +197,7 @@
                  'filament': filament, 'temp': extruder_temp})
          except Exception:
              logging.exception("kapat: failed to save raw capture")
-@@ -668,7 +722,7 @@
+@@ -668,7 +742,7 @@
              'wobble': wobble, 'wobble_axis': wobble_axis, 'apply': apply_,
              'orig_pa': orig_pa, 'capture_id': capture_id, 'mode': mode.lower(),
              'bisect_fallback': bisect_fallback,
@@ -157,7 +206,7 @@
  
      def _bd_weights_override(self, gcmd):
          # WEIGHTS=name1:val1,name2:val2 gcode param overrides individual
-@@ -771,6 +825,14 @@
+@@ -771,6 +845,14 @@
                  lines.append("  WARNING: K_opt at HIGH edge of [%.3f, %.3f] -- "
                               "raise KEND and re-run." % (ks[0], ks[-1]))
  
@@ -172,7 +221,7 @@
          if k_opt is not None and k_opt >= 0. and wob > 0. and meta['apply']:
              self._set_pa(k_opt)
              lines.append("  Applied (%s): SET_PRESSURE_ADVANCE ADVANCE=%.4f" %
-@@ -788,6 +850,7 @@
+@@ -788,6 +870,7 @@
              'k_opt': k_opt,
              'k_opt_source': k_opt_source,
              'capture_id': meta.get('capture_id'),
