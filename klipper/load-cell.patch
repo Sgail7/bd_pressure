@@ -1,0 +1,11 @@
+--- a/load_cell.py
++++ b/load_cell.py
+@@ -537,6 +537,8 @@
+     sensors.update(ads1220.ADS1220_SENSOR_TYPE)
+     sensors.update(cs1237.CS1237_SENSOR_TYPE)
+     sensors.update(ads131m0x.ADS131M0X_SENSOR_TYPES)
++    from .bdpressure_adc import BDPressureADC
++    sensors['bdpressure_usb'] = BDPressureADC
+     sensor_class = config.getchoice('sensor_type', sensors)
+     return LoadCell(config, sensor_class(config))
+ 

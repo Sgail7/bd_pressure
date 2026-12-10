@@ -1,0 +1,13 @@
+--- a/bdpressure_check.py
++++ b/bdpressure_check.py
+@@ -102,6 +102,10 @@
+                                         s['delta']))
+ 
+     def cmd_START(self, gcmd):
++        if getattr(self.i2c, 'stream_owner', None) is not None:
++            guard = self.printer.lookup_object('bdp_guard', None)
++            if guard is not None and guard.get_status(self.printer.get_reactor().monotonic())['armed']:
++                raise gcmd.error('Load check blocked while bdpressure guard is armed')
+         # The values read here are still the previous check's, so only
+         # confirm the start instead of printing them.
+         if self._read():

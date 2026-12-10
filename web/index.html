@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>bdpressureE · Load cell</title>
+  <link rel="stylesheet" href="app.css"><script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="shell masthead">
+  <div><p class="eyebrow">KLIPPER / NATIVE LOAD CELL <span id="simulation" hidden>SIMULATION ONLY</span></p><h1>bdpressureE</h1></div>
+  <label>Theme <select id="theme"><option value="auto">System</option><option value="dark">Dark</option><option value="light">Light</option></select></label>
+</header>
+<nav class="shell links" aria-label="Pages"><a href="#live">Live</a><a href="#diagnostics">Diagnostics</a><a href="#calibration">Calibration</a><a href="../kapat/">PA tuning ↗</a><a href="../">Fluidd ↗</a></nav>
+<main class="shell">
+  <div id="connection" class="status" role="status">Connecting to Moonraker…</div>
+  <section id="live" aria-labelledby="live-title">
+    <h2 id="live-title">Live monitoring</h2>
+    <dl id="readings" class="metrics"></dl>
+    <div class="card">
+      <div class="tools">
+        <h3>Waveform</h3><label>Trace <select id="trace"><option value="counts">ADC counts</option><option value="relative">Relative counts</option><option value="force">Force (g)</option></select></label>
+        <label>Window <select id="window"><option value="2">2 s</option><option value="5" selected>5 s</option><option value="8">8 s</option></select></label><button id="freeze">Freeze graph</button>
+      </div>
+      <canvas id="wave" aria-label="Live load-cell waveform"></canvas>
+      <div class="tools"><button id="record">Start recording</button><button id="export" disabled>Export CSV</button><span id="record-state" aria-live="polite">Not recording</span></div>
+      <p class="hint">Full-resolution recording, up to 60,000 rows. Graph only shows recent valid native load-cell data.</p>
+    </div>
+  </section>
+  <section id="diagnostics" aria-labelledby="diag-title" hidden>
+    <h2 id="diag-title">Signal diagnostics</h2>
+    <dl id="diag" class="metrics"></dl>
+    <div class="charts">
+      <div class="card"><h3>Sample intervals</h3><canvas id="interval" aria-label="Sample interval histogram in milliseconds"></canvas></div>
+      <div class="card"><h3>Noise spectrum</h3><canvas id="spectrum" aria-label="Power spectral density in counts squared per Hz"></canvas></div>
+    </div>
+    <p class="hint">Spectrum uses up to 512 recent contiguous samples, linearly resampled from print timestamps, mean removed, Hann window. Measure unloaded for noise characterization. Decimation can alias higher frequencies.</p>
+  </section>
+  <section id="calibration" aria-labelledby="cal-title" hidden>
+    <h2 id="cal-title">Native Klipper calibration</h2>
+    <div class="card">
+      <p>Remove all load and stop printer activity. Temporary tare changes relative readings without writing printer.cfg.</p>
+      <div class="tools"><button data-command="LOAD_CELL_TARE">Temporary tare</button><button data-command="LOAD_CELL_READ">Read load cell</button></div>
+      <ol><li>Start Klipper’s guided calibration.</li><li>Remove all load. Capture zero.</li><li>Apply a known load. Enter grams and measure.</li><li>Inspect console output. Accept or abort. Save manually in Fluidd only after verification.</li></ol>
+      <div class="tools">
+        <button data-command="LOAD_CELL_CALIBRATE">Start calibration</button><button data-command="TARE">Capture zero</button>
+        <label>Applied grams <input id="grams" type="number" min="50" max="25000" step="any" value="100"></label><button data-command="CALIBRATE">Measure load</button>
+        <button data-command="ACCEPT">Accept</button><button data-command="ABORT">Abort</button>
+      </div>
+      <p id="action" role="status"></p><pre id="console" aria-label="Recent Klipper console"></pre>
+    </div>
+  </section>
+  <details class="card access"><summary>Moonraker access</summary><p>Uses same-origin Moonraker. If authorization is required, provide API key for this tab only. Do not share screenshots of credentials.</p><label>API key <input id="key" type="password" autocomplete="off"></label> <button id="reconnect">Connect</button></details>
+</main>
+</body>
+</html>

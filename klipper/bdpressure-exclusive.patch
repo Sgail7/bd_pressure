@@ -1,0 +1,33 @@
+--- a/bdpressure.py
++++ b/bdpressure.py
+@@ -67,7 +67,7 @@
+ def _probe_port_for_bdpressure(port):
+     ser = None
+     try:
+-        ser = serial.Serial(port, BDPRESSURE_BAUD, timeout=0.6)
++        ser = serial.Serial(port, BDPRESSURE_BAUD, timeout=0.6, exclusive=True)
+         time.sleep(0.2)
+         ser.reset_input_buffer()
+         ser.reset_output_buffer()
+@@ -177,7 +177,7 @@
+                 logging.info("BD_Pressure_Advance: using auto-detected port %s" % self.usb_port)
+             else:
+                 self.usb_port = configured_serial
+-            self.usb = serial.Serial(self.usb_port, self._baud, timeout=0.5)
++            self.usb = serial.Serial(self.usb_port, self._baud, timeout=0.5, exclusive=True)
+             self.usb.reset_input_buffer()
+             self.usb.reset_output_buffer()
+             if self.usb_protocol:
+@@ -320,6 +320,12 @@
+                 self._resend_current_val, self.reactor.NOW)        
+     
+     def cmd_start(self, gcmd):
++        if getattr(self.i2c, 'stream_owner', None) is not None:
++            guard = self.printer.lookup_object('bdp_guard', None)
++            if guard is not None and guard.get_status(self.reactor.monotonic())['armed']:
++                raise gcmd.error('Legacy PA blocked while bdpressure guard is armed')
++            if self.read_register_address(57, 1)[0] & 1:
++                raise gcmd.error('Legacy PA blocked: bdpressure load check is active')
+         toolhead = self.printer.lookup_object('toolhead')
+         ##disable y motor
+         toolhead.register_lookahead_callback(

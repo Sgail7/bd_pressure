@@ -1,0 +1,182 @@
+--- a/__init__.py
++++ b/__init__.py
+@@ -105,7 +105,10 @@
+                 "Klipper's pressure-advance gate)")
+         self.wobble = config.getfloat('wobble', 0.05, minval=0.)
+         self.accel = config.getfloat('accel', 1000., above=0.)
+-        self.apply_default = config.getboolean('apply', True)
++        self.apply_default = config.getboolean('apply', False)
++        self.counts_polarity = config.getchoice('counts_polarity',
++                                               {'negative': -1., 'positive': 1.},
++                                               'negative')
+ 
+         self._load_cell = None
+         self._last = {}
+@@ -282,11 +285,43 @@
+         "converging in fewer probes on a roughly-linear integral_area "
+         "vs K curve).")
+ 
++    def _check_capture_ready(self, lc, gcmd, fresh=False):
++        stats = self.printer.lookup_object('print_stats', None)
++        if stats is not None and stats.get_status(self.reactor.monotonic()).get('state') in ('printing', 'paused'):
++            raise gcmd.error('kapat: stop printing before sweeping')
++        if lc.get_tare_counts() is None:
++            raise gcmd.error('kapat: tare the load cell before sweeping')
++        check = getattr(lc.sensor, 'require_sweep_ready', None)
++        if check is not None:
++            check(fresh=fresh)
++
++    def _capture_rows(self, lc, gcmd, samples, errors, t0, t1, tare):
++        import numpy as np
++        if self._cancel_requested:
++            raise gcmd.error('kapat: sweep cancelled by user')
++        if errors or not samples:
++            raise gcmd.error('kapat: invalid capture (sensor errors/overflows=%s)' % (errors,))
++        self._check_capture_ready(lc, gcmd)
++        arr = np.asarray(samples, dtype=float)
++        t, counts, tares = arr[:, 0], arr[:, 2], arr[:, 3]
++        lo, hi = lc.saturation_range()
++        sps = lc.sensor.get_samples_per_second()
++        tolerance = max(0.025, 4. / sps)
++        if (len(t) < 2 or not np.all(np.isfinite(t))
++                or np.any(np.diff(t) <= 0.) or np.any(np.diff(t) > tolerance)
++                or t[0] > t0 + tolerance or t[-1] < t1 - tolerance
++                or not np.all(np.isfinite(counts)) or np.any(counts <= lo)
++                or np.any(counts >= hi) or not np.all(tares == tare)):
++            raise gcmd.error('kapat: capture timing, coverage, tare or ADC range invalid')
++        return t, self.counts_polarity * (counts - tares)
++
+     def cmd_KAPAT_SWEEP(self, gcmd):
+         import gc
+         import numpy as np
+ 
++        self._last = {}  # invalid/cancelled sweep cannot apply a stale recommendation
+         lc = self._get_load_cell(gcmd)
++        self._check_capture_ready(lc, gcmd, fresh=True)
+         toolhead = self.printer.lookup_object('toolhead')
+ 
+         # TARGET_TEMP is optional and new -- only the web UIs pass it
+@@ -315,6 +350,8 @@
+             # success path.
+             self._clear_busy()
+         self._check_extrude_temp(gcmd)
++        self._check_capture_ready(lc, gcmd)
++        tare = lc.get_tare_counts()
+ 
+         mode = gcmd.get('MODE', 'GRID').strip().upper()
+         if mode not in ('GRID', 'BISECT', 'BISECT_SECANT'):
+@@ -355,6 +392,8 @@
+         ks = []
+         k = kstart
+         while k <= kend + 1e-9:
++            if len(ks) >= 512:
++                raise gcmd.error('kapat: more than 512 K values; increase KSTEP')
+             ks.append(round(k, 6))
+             k += kstep
+ 
+@@ -447,6 +486,7 @@
+         def _run_single_k(kv, is_first):
+             if self._cancel_requested:
+                 raise gcmd.error("kapat: sweep cancelled by user")
++            self._check_capture_ready(lc, gcmd)
+             self._set_pa(kv)
+             t_k0 = toolhead.get_last_move_time()
+             rising, falling = [], []
+@@ -482,11 +522,9 @@
+             if e:
+                 err_count_total += e[0]
+                 overflow_count_total += e[1]
+-            if not len(samples):
+-                return float('nan')
+-            arr = np.asarray(samples, dtype=float)
+-            t_local = arr[:, 0] - real_t0
+-            force_local = -(arr[:, 2] - arr[:, 3])
++            times, force_local = self._capture_rows(lc, gcmd, samples, e,
++                                                    t_k0, t_k1, tare)
++            t_local = times - real_t0
+             rising_local = [r - real_t0 for r in rising]
+             falling_local = [f - real_t0 for f in falling]
+             t_k1_local = t_k1 - real_t0
+@@ -587,12 +625,9 @@
+                     logging.exception("kapat: failed to restore accel")
+ 
+         if mode == 'GRID':
+-            if not len(samples):
+-                raise gcmd.error(
+-                    "kapat: no samples captured (errors=%s)" % (errs,))
+-            arr = np.asarray(samples, dtype=float)
+-            t_rel = arr[:, 0] - t0
+-            force = -(arr[:, 2] - arr[:, 3])
++            times, force = self._capture_rows(lc, gcmd, samples, errs,
++                                              windows[0][0], t_end, tare)
++            t_rel = times - t0
+             windows_rel = [(a - t0, b - t0) for a, b in windows]
+             transitions_rel = [([r - t0 for r in rs], [f - t0 for f in fs])
+                                 for rs, fs in transitions]
+@@ -613,6 +648,24 @@
+             slow_v=vfr_low, fast_v=vfr,
+             slow_half_s=tslow, fast_half_s=tfast, cycle_period_s=period)
+ 
++        # Robust signal/noise screen, not a PA confidence interval.
++        snrs = []
++        for start, end in windows_rel:
++            segment = force[(t_rel >= start) & (t_rel <= end)]
++            if len(segment) < 8:
++                raise gcmd.error('kapat: insufficient samples in K window')
++            spread = np.percentile(segment, 95) - np.percentile(segment, 5)
++            d = np.diff(segment)
++            noise = 1.4826 * np.median(np.abs(d - np.median(d))) / math.sqrt(2.)
++            snrs.append(float(spread / max(1., noise)))
++        if min(snrs) < 6.:
++            raise gcmd.error('kapat: extrusion response too small relative to noise')
++        areas = [row.integral_area for row in result.per_k if math.isfinite(row.integral_area)]
++        sensor_status = lc.sensor.get_status(self.reactor.monotonic())
++        quality = {'samples': len(force), 'min_robust_snr': min(snrs),
++                   'clock_uncertainty_ms': sensor_status.get('clock_error_ms'),
++                   'integral_bracketed': bool(areas and min(areas) <= 0. <= max(areas))}
++
+         # cycle_windows: per-K list of (t_start, t_rise, t_fall, t_end)
+         # 4-tuples, one per low->high->low cycle -- built directly from
+         # the same rising/falling print-times recorded above via
+@@ -657,7 +710,8 @@
+                 'vfr': vfr, 'vfr_low': vfr_low, 'tslow': tslow,
+                 'tfast': tfast, 'cycles': cycles, 'ks': ks_final,
+                 'kstep': kstep, 'wobble': wobble, 'wobble_axis': wobble_axis,
+-                'k_opt': capture_k_opt, 'mode': mode.lower(),
++                'k_opt': capture_k_opt if wobble > 0. and len(ks_final) >= 2 else None,
++                'mode': mode.lower(), 'quality': quality,
+                 'filament': filament, 'temp': extruder_temp})
+         except Exception:
+             logging.exception("kapat: failed to save raw capture")
+@@ -668,7 +722,7 @@
+             'wobble': wobble, 'wobble_axis': wobble_axis, 'apply': apply_,
+             'orig_pa': orig_pa, 'capture_id': capture_id, 'mode': mode.lower(),
+             'bisect_fallback': bisect_fallback,
+-            'total_ks': len(ks)})
++            'total_ks': len(ks), 'quality': quality})
+ 
+     def _bd_weights_override(self, gcmd):
+         # WEIGHTS=name1:val1,name2:val2 gcode param overrides individual
+@@ -771,6 +825,14 @@
+                 lines.append("  WARNING: K_opt at HIGH edge of [%.3f, %.3f] -- "
+                              "raise KEND and re-run." % (ks[0], ks[-1]))
+ 
++        quality = meta['quality']
++        lines.append('  quality: %d samples, min robust SNR %.1f, integral %s' %
++                     (quality['samples'], quality['min_robust_snr'],
++                      'bracketed' if quality['integral_bracketed'] else 'NOT bracketed'))
++        if (wob <= 0. or len(meta['ks']) < 2 or k_opt is None or not math.isfinite(k_opt)
++                or not meta['ks'][0] <= k_opt <= meta['ks'][-1]):
++            lines.append('  No usable recommendation (motion, range or fit).')
++            k_opt = k_opt_source = None
+         if k_opt is not None and k_opt >= 0. and wob > 0. and meta['apply']:
+             self._set_pa(k_opt)
+             lines.append("  Applied (%s): SET_PRESSURE_ADVANCE ADVANCE=%.4f" %
+@@ -788,6 +850,7 @@
+             'k_opt': k_opt,
+             'k_opt_source': k_opt_source,
+             'capture_id': meta.get('capture_id'),
++            'quality': quality,
+             'phase_lag_k_opt': (result.phase_fit.k_opt
+                                 if result.phase_fit else None),
+             'integral_area_k_opt': (result.integral_fit.k_opt

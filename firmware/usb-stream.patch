@@ -223,7 +223,7 @@ index 9d80413..74ab660 100644
  
  void bdp_uart_init(void)
 diff --git a/firmware_src/Core/Src/main.c b/firmware_src/Core/Src/main.c
-index ce5a6a5..3aaf279 100644
+index ce5a6a5..82aff81 100644
 --- a/firmware_src/Core/Src/main.c
 +++ b/firmware_src/Core/Src/main.c
 @@ -33,6 +33,7 @@
@@ -234,6 +234,15 @@ index ce5a6a5..3aaf279 100644
  /* USER CODE END Includes */
  
  /* Private typedef -----------------------------------------------------------*/
+@@ -400,7 +401,7 @@ void set_open(int log)
+     HAL_GPIO_WritePin(GPIOA,GPIO_PIN_13,GPIO_PIN_RESET);
+     if(log==0)
+         return;
+-    USART2_printf("O%d\n",raw_dat[r_index-1]);
++    USART2_printf("O%d\n",raw_dat[get_ix(r_index-1)]);
+ 
+ }
+ 
 @@ -662,6 +663,13 @@ void Pressure_advance(void)
  
  }

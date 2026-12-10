@@ -2,7 +2,8 @@
 #include "bdp_stream.h"
 #include "bdp_usb.h"
 
-#define N (2u * BDP_STREAM_BATCH)
+/* Absorb multiple command ACKs without blocking probing. */
+#define N (4u * BDP_STREAM_BATCH)
 #define LEASE_US 4000000u
 extern unsigned char Init_Config[4];
 uint8_t bdp_stream_mode_flags(void);
@@ -64,7 +65,7 @@ void bdp_stream_sample(uint32_t tick, int32_t value)
     if (++decim < divider) return;
     decim = 0;
     if (queued == N) {
-        head ^= BDP_STREAM_BATCH;
+        head = (head + BDP_STREAM_BATCH) & (N - 1u);
         queued -= BDP_STREAM_BATCH;
         dropped += BDP_STREAM_BATCH;
     }
@@ -137,7 +138,7 @@ void bdp_stream_service(void)
                                         BDP_STREAM_BATCH, next_seq - queued, flags);
         if (!n || !bdp_uart_send(frame, n, 0)) dropped += BDP_STREAM_BATCH;
         else flags = 0;
-        head ^= BDP_STREAM_BATCH;
+        head = (head + BDP_STREAM_BATCH) & (N - 1u);
         queued -= BDP_STREAM_BATCH;
     }
 }

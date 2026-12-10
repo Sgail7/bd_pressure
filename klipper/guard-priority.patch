@@ -1,0 +1,16 @@
+--- a/bdp_guard.py
++++ b/bdp_guard.py
+@@ -248,6 +248,13 @@
+         gcmd.respond_info(msg)
+ 
+     def cmd_ARM(self, gcmd):
++        stream = getattr(self.i2c, 'stream_owner', None)
++        if stream is not None:
++            with stream.guard_priority():
++                return self._arm(gcmd)
++        return self._arm(gcmd)
++
++    def _arm(self, gcmd):
+         phase = gcmd.get('PHASE', 'armed')
+         mode = gcmd.get('MODE', self.mode).lower()
+         if mode not in MODES:
